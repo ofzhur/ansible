@@ -1,0 +1,88 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+argument_specs:
+  main:
+    short_description: ump's PXE server, a systemd service per site
+    description:
+      - Installs ump's deb or rpm package from ump's storage and runs C(ump pxe serve) for each site of O(ump_pxe_sites) as C(ump-pxe@SITE), enabled and started, restarted when its settings change.
+      - A site's settings go to C(/etc/ump/pxe/SITE.env), the backend's secrets to systemd credentials, encrypted with the host's key; a site taken out is stopped, disabled and its files removed.
+      - HTTP and, with TFTP, port 69 are announced to C(ofzhur.ansible.firewall), from the site's network alone and on the host's interface there; on Fedora and RHEL, where that firewall does not run, they are opened outside the collection.
+      - An unknown key, a wrong type or an invalid site fails the run before any change.
+    author: Oleg Zhurko (@ofzhur)
+    options:
+      ump_pxe_sites:
+        description:
+          - The sites the host serves, each a private network the host has an address in.
+          - A site the role served before and that is no longer here is stopped, disabled and its files removed.
+        type: list
+        elements: dict
+        default: []
+        options:
+          name:
+            description: The site, as in ump's C(pxe.yaml) (C(ump pxe serve --site)); a DNS label.
+            type: str
+            required: true
+          network:
+            description: The site's network, an IPv4 network (C(192.0.2.0/24)). The host needs an address in it; HTTP and TFTP are let in from it alone.
+            type: str
+            required: true
+          interface:
+            description: The host's interface on O(ump_pxe_sites[].network). Not set, the one holding an address in it.
+            type: str
+          http:
+            description: Where HTTP listens, C(ADDR:PORT) (C(--http)). Not set, the host's address in O(ump_pxe_sites[].network), port 8067.
+            type: str
+          tftp:
+            description:
+              - Serve the iPXE binaries over TFTP (C(--tftp)) from the distribution's ipxe package, which the role installs.
+              - C(true) listens on the host's address in O(ump_pxe_sites[].network), port 69; C(ADDR:PORT) there. Not set or C(false), no TFTP.
+            type: raw
+          state:
+            description: The backend of the home, C(UMP_STATE), one the service reaches over the network (s3, r2, http, https, consul, vault; not file or ssh). Not set, O(ump_pxe_state).
+            type: str
+          credentials:
+            description: The backend's secrets, in place of O(ump_pxe_credentials).
+            type: dict
+            no_log: true
+          environment:
+            description: More variables of the env file, in place of O(ump_pxe_environment).
+            type: dict
+      ump_pxe_state:
+        description: The backend of the home, C(UMP_STATE), one the service reaches over the network (s3, r2, http, https, consul, vault; not file or ssh), for every site without O(ump_pxe_sites[].state).
+        type: str
+      ump_pxe_credentials:
+        description:
+          - 'The backend''s secrets, C({NAME: VALUE}), as systemd credentials of ump-pxe@SITE: C(AWS_ACCESS_KEY_ID), C(AWS_SECRET_ACCESS_KEY), C(UMP_STATE_TOKEN), C(VAULT_TOKEN), C(CONSUL_HTTP_TOKEN), C(UMP_STATE_USER), C(UMP_STATE_PASSWORD).'
+          - For every site without O(ump_pxe_sites[].credentials). Never logged.
+        type: dict
+        default: {}
+        no_log: true
+      ump_pxe_environment:
+        description:
+          - 'More variables of the env file, C({NAME: VALUE}): the backend''s other settings (C(AWS_REGION), C(UMP_STATE_ENDPOINT)), the flags the role does not set (C(UMP_PXE_URL), C(UMP_PXE_IPXE_DIR), C(UMP_PXE_POLL)).'
+          - Not C(UMP_STATE), C(UMP_PXE_SITE), C(UMP_PXE_HTTP), C(UMP_PXE_TFTP), C(UMP_PXE_DATA), C(UMP_PXE_CACHE) or a credential.
+          - For every site without O(ump_pxe_sites[].environment).
+        type: dict
+        default: {}
+      ump_pxe_credentials_encrypted:
+        description:
+          - Encrypt the credentials with the host's key (C(systemd-creds encrypt --with-key=host), systemd 250 or later), C(LoadCredentialEncrypted=).
+          - C(false) keeps them as plain files, root's, C(LoadCredential=).
+        type: bool
+        default: true
+      ump_pxe_version:
+        description:
+          - C(latest) follows C(pkg/latest/VERSION) of the storage, C(present) keeps the installed package (else the latest), a release (C(v0.8.0)) installs that one, up or down.
+        type: str
+        default: latest
+      ump_pxe_storage:
+        description: ump's storage, an http or https URL, where the packages are, C(pkg/latest/) and C(pkg/v/VERSION/) with their C(SHA256SUMS).
+        type: str
+        default: https://ump.zhurko.de/dl
+      ump_pxe_firewall:
+        description:
+          - Announce HTTP and TFTP to C(ofzhur.ansible.firewall), from each site's network on its interface.
+          - C(false) withdraws the announcement.
+        type: bool
+        default: true

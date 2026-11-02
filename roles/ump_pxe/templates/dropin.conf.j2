@@ -1,0 +1,8 @@
+{# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de> #}
+{# MIT License (see LICENSE) #}
+{{ __ump_pxe_marker }}
+# The backend's secrets of site {{ __ump_pxe_dropin.0.name }}, as credentials ump pxe serve reads.
+[Service]
+{% for name in __ump_pxe_dropin.0.credentials %}
+LoadCredential{{ 'Encrypted' if ump_pxe_credentials_encrypted else '' }}={{ name }}:/etc/ump/pxe/{{ __ump_pxe_dropin.0.name }}.credentials/{{ name }}
+{% endfor %}

@@ -13,6 +13,7 @@ used by every infrastructure that includes it. Servers are installed by
 | `ofzhur.ansible.users`: role, OS users and groups with SSH keys and sudo, each targeted at hosts by a pattern | [roles/users](roles/users/README.md) |
 | `ofzhur.ansible.firewall`: role, a host firewall, nftables or iptables, from policy as code; other roles announce what they need | [roles/firewall](roles/firewall/README.md) |
 | `ofzhur.ansible.wireguard`: role, a WireGuard mesh over the private networks ump gives its servers, isolated by group, and tunnels through a peer, a NAT gateway | [roles/wireguard](roles/wireguard/README.md) |
+| `ofzhur.ansible.ump_pxe`: role, ump's PXE server on a host of the fleet, a systemd service per site, HTTP and TFTP open to the site's network alone | [roles/ump_pxe](roles/ump_pxe/README.md) |
 | `ofzhur.ansible.base`: playbook, the base of every server ump installs (the group `common`; the role `users`) | [playbooks/base.yml](playbooks/base.yml) |
 
 Requires ansible-core 2.16 or later. Plugins use Python's standard library
@@ -251,6 +252,36 @@ directly, and nothing leaves it directly while the tunnel is down:
 wireguard_tunnel: gw-01
 ```
 
+## PXE server
+
+The role `ofzhur.ansible.ump_pxe` makes a host of the fleet the PXE
+server of ump's sites (`ump pxe serve`): ump's package from its storage,
+a systemd service per site, `ump-pxe@SITE`, its settings, and the
+backend's secrets as systemd credentials, encrypted with the host's key;
+HTTP and TFTP announced to the firewall, from the site's network on the
+host's interface there. See [roles/ump_pxe](roles/ump_pxe/README.md).
+
+```yaml
+# playbooks/30-pxe.yml
+- name: PXE servers
+  hosts: pxe
+  become: true
+  roles:
+    - ofzhur.ansible.ump_pxe
+```
+
+```yaml
+# inventory/group_vars/pxe/ump_pxe.yml
+ump_pxe_state: r2://0123456789abcdef0123456789abcdef/fleet-state/ump
+ump_pxe_credentials:
+  AWS_ACCESS_KEY_ID: "{{ vault_pxe_access_key_id }}"
+  AWS_SECRET_ACCESS_KEY: "{{ vault_pxe_secret_access_key }}"
+ump_pxe_sites:
+  - name: fra1
+    network: 192.0.2.0/24
+    tftp: true
+```
+
 ## Storages
 
 The facts in a storage and the host files in a storage take the URLs of
@@ -358,6 +389,7 @@ python3 tests/test_users.py
 python3 tests/test_firewall.py
 python3 tests/test_wireguard.py
 python3 tests/test_mesh.py
+UMP_SRC=../ump python3 tests/test_ump_pxe.py
 ```
 
 They run the `ansible` commands on `PATH` against a repository laid out
@@ -368,4 +400,6 @@ run the storages on containers (MinIO, Consul, Vault, sshd;
 (Ubuntu 24.04, Debian 13): `test_users.py` the playbook `base`,
 `test_firewall.py` and `test_wireguard.py` their role (the latter a
 tunnel too, its gateway and an internet), `test_mesh.py` both on six
-servers, isolated by group; without Docker, those parts are skipped.
+servers, isolated by group, `test_ump_pxe.py` its role with the firewall,
+the packages built from ump's sources (`UMP_SRC`) and served by a
+container; without Docker, those parts are skipped.

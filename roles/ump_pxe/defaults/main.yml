@@ -1,0 +1,30 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# ump's PXE server, ump-pxe@SITE, for the sites of the host; see README.md
+# and meta/argument_specs.yml.
+
+# The sites the host serves, each on the private network it names:
+#   - name: fra1
+#     network: 192.0.2.0/24
+#     tftp: true
+ump_pxe_sites: []
+
+# For every site that names none of its own: the backend of the home
+# (UMP_STATE), its secrets as systemd credentials (AWS_ACCESS_KEY_ID, ...;
+# vault references), and more variables of the site's env file.
+# ump_pxe_state: r2://0123456789abcdef0123456789abcdef/fleet-state/ump
+ump_pxe_credentials: {}
+ump_pxe_environment: {}
+
+# The credentials encrypted with the host's key (systemd-creds, systemd
+# 250 or later); false: plain files, root's.
+ump_pxe_credentials_encrypted: true
+
+# The package from ump's storage: latest, present (the installed one,
+# else the latest), or a release (v0.8.0).
+ump_pxe_version: latest
+ump_pxe_storage: https://ump.zhurko.de/dl
+
+# Let the site's network in to HTTP and TFTP through ofzhur.ansible.firewall.
+ump_pxe_firewall: true

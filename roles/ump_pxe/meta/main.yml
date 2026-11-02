@@ -1,0 +1,19 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+galaxy_info:
+  author: Oleg Zhurko
+  description: ump's PXE server, a systemd service per site, from ump's package; HTTP and TFTP let in from the site's network alone.
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions: [all]
+    - name: Debian
+      versions: [all]
+    - name: Fedora
+      versions: [all]
+    - name: EL
+      versions: [all]
+
+dependencies: []

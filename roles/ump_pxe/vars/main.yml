@@ -1,0 +1,27 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# The role's own.
+
+# The first line of the role's files: a site's env file with it is the
+# role's, removed when the site is taken out.
+__ump_pxe_marker: '# Managed by Ansible: ofzhur.ansible.ump_pxe. Changes here are overwritten.'
+
+# The backend's secrets, as ump pxe serve takes them from its credentials.
+__ump_pxe_secrets: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, UMP_STATE_TOKEN, VAULT_TOKEN, CONSUL_HTTP_TOKEN,
+                    UMP_STATE_USER, UMP_STATE_PASSWORD]
+
+# The variables of the env file that are the role's or systemd's.
+__ump_pxe_reserved: [UMP_STATE, UMP_PXE_SITE, UMP_PXE_HTTP, UMP_PXE_TFTP, UMP_PXE_DATA, UMP_PXE_CACHE]
+
+__ump_pxe_re_site: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+__ump_pxe_re_interface: '^[A-Za-z0-9_.-]{1,15}$'
+__ump_pxe_re_listen: '^([0-9]{1,3}([.][0-9]{1,3}){3}|\[[0-9A-Fa-f:.]+\])?:[0-9]{1,5}$'
+# A URL, and a backend the service reaches over the network: not file://
+# nor ssh://, which are for ump pxe serve by hand.
+__ump_pxe_re_url: '^[a-z][a-z0-9+.-]*://\S+$'
+__ump_pxe_re_state: '^(s3|r2|https?|(http[+])?(consul|vault))://\S+$'
+__ump_pxe_re_release: '^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9]+-g[0-9a-f]+)?(-dirty)?$'
+
+# The storage, without a trailing slash.
+__ump_pxe_storage: "{{ ump_pxe_storage | regex_replace('/+$', '') }}"
