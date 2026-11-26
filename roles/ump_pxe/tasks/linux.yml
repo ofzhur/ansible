@@ -1,0 +1,556 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# The PXE server of a Linux host; main.yml includes this file.
+# meta/argument_specs.yml has been checked before the first task.
+
+# The sites as the tasks use them, with the names of their credentials
+# alone, never the values, and what is wrong with them. A wrong site fails
+# the run before any change.
+- name: Read the sites
+  ansible.builtin.set_fact:
+    __ump_pxe_read: >-
+      {%- macro ipv4(s) -%}
+      {%-   if s is string and s is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$') and s.split('.') | map('int') | max <= 255 -%}
+      {%-     set o = s.split('.') | map('int') | list -%}
+      {{-     ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3] -}}
+      {%-   else -%}-1{%- endif -%}
+      {%- endmacro -%}
+      {%- macro listen(a) -%}
+      {{-   a is string and a is match(__ump_pxe_re_listen) and 1 <= a.rsplit(':', 1)[1] | int <= 65535 -}}
+      {%- endmacro -%}
+      {%- set ns = namespace(sites=[], errors=[], maps=[['ump_pxe_credentials: ', 'credentials', ump_pxe_credentials],
+                                                        ['ump_pxe_environment: ', 'environment', ump_pxe_environment]]) -%}
+      {%- for s in ump_pxe_sites -%}
+      {%-   set e = namespace(l=[]) -%}
+      {%-   set c = s.network.split('/') -%}
+      {%-   set net = ipv4(c[0]) | int if c | length == 2 else -1 -%}
+      {%-   set prefix = c[1] | int if c | length == 2 and c[1] is match('^[0-9]{1,2}$') else -1 -%}
+      {%-   set size = 2 ** (32 - prefix) if 8 <= prefix <= 30 else 1 -%}
+      {%-   set interface = s.interface | default(none) -%}
+      {%-   set http = s.http | default(none) -%}
+      {%-   set tftp = s.tftp | default(none) -%}
+      {%-   set state = s.state | default(none) if s.state | default(none) is not none else ump_pxe_state | default(none) -%}
+      {%-   set own = {'credentials': s.credentials | default(none), 'environment': s.environment | default(none)} -%}
+      {%-   if s.name is not match(__ump_pxe_re_site) -%}
+      {%-     set e.l = e.l + ['name: a DNS label, lower-case letters, digits and -'] -%}
+      {%-   endif -%}
+      {%-   if not (net >= 0 and 8 <= prefix <= 30 and net % size == 0) -%}
+      {%-     set e.l = e.l + ['network: ' ~ s.network ~ ' is no IPv4 network of /8 to /30 (its own address and the prefix)'] -%}
+      {%-   endif -%}
+      {%-   if interface is not none and interface is not match(__ump_pxe_re_interface) -%}
+      {%-     set e.l = e.l + ['interface: 1-15 letters, digits, _ . -'] -%}
+      {%-   endif -%}
+      {%-   if http is not none and listen(http) | string != 'True' -%}
+      {%-     set e.l = e.l + ['http: ADDR:PORT, the address optional'] -%}
+      {%-   endif -%}
+      {%-   if not (tftp is none or tftp is boolean or listen(tftp) | string == 'True') -%}
+      {%-     set e.l = e.l + ['tftp: true, false or ADDR:PORT, the address optional'] -%}
+      {%-   endif -%}
+      {%-   if not (state is string and state is match(__ump_pxe_re_url)) -%}
+      {%-     set e.l = e.l + ['state: no URL of a backend (ump_pxe_state, or the site\'s own)'] -%}
+      {%-   elif state is not match(__ump_pxe_re_state) -%}
+      {%-     set e.l = e.l + ['state: ' ~ state.split(':')[0] ~ ':// is no backend for the service: s3, r2, http, https, consul or vault'] -%}
+      {%-   endif -%}
+      {%-   for kind, values in own.items() if values is not none -%}
+      {%-     set ns.maps = ns.maps + [['site ' ~ s.name ~ ': ' ~ kind ~ ': ', kind, values]] -%}
+      {%-   endfor -%}
+      {%-   if e.l -%}
+      {%-     set ns.errors = ns.errors + e.l | map('regex_replace', '^', 'site ' ~ s.name ~ ': ') | list -%}
+      {%-   else -%}
+      {%-     set ns.sites = ns.sites + [{
+                'name': s.name, 'network': s.network, 'net': net, 'size': size, 'interface': interface,
+                'http': http, 'tftp': tftp, 'state': state,
+                'credentials': (own.credentials if own.credentials is not none else ump_pxe_credentials).keys() | sort,
+                'environment': (own.environment if own.environment is not none else ump_pxe_environment)
+                               | dictsort | map('map', 'string') | map('list') | list}] -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- for origin, kind, values in ns.maps -%}
+      {%-   if kind == 'credentials' -%}
+      {%-     set unknown = values.keys() | difference(__ump_pxe_secrets) | sort -%}
+      {%-     if unknown -%}
+      {%-       set ns.errors = ns.errors + [origin ~ unknown | join(', ') ~ ': not one of ' ~ __ump_pxe_secrets | join(', ')] -%}
+      {%-     endif -%}
+      {%-     for k, v in values.items() if v is none or v | string == '' -%}
+      {%-       set ns.errors = ns.errors + [origin ~ k ~ ' is empty'] -%}
+      {%-     endfor -%}
+      {%-   else -%}
+      {%-     for k, v in values.items() -%}
+      {%-       if k is not string or k is not match('^[A-Za-z_][A-Za-z0-9_]*$') -%}
+      {%-         set ns.errors = ns.errors + [origin ~ k ~ ' is no variable name'] -%}
+      {%-       elif k in __ump_pxe_secrets -%}
+      {%-         set ns.errors = ns.errors + [origin ~ k ~ ' is a secret: a credential'] -%}
+      {%-       elif k in __ump_pxe_reserved -%}
+      {%-         set ns.errors = ns.errors + [origin ~ k ~ ' is the role\'s'] -%}
+      {%-       elif v is none or v is mapping or v is sequence and v is not string or v | string is search('[\\x00-\\x1f\\x7f]') -%}
+      {%-         set ns.errors = ns.errors + [origin ~ k ~ ': one line of text'] -%}
+      {%-       endif -%}
+      {%-     endfor -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- set twice = ump_pxe_sites | map(attribute='name') | list -%}
+      {%- for n in twice | unique if twice | select('equalto', n) | list | length > 1 -%}
+      {%-   set ns.errors = ns.errors + ['site ' ~ n ~ ': twice in ump_pxe_sites'] -%}
+      {%- endfor -%}
+      {%- if ump_pxe_version not in ['latest', 'present']
+            and ('v' ~ ump_pxe_version | regex_replace('^v', '')) is not match(__ump_pxe_re_release) -%}
+      {%-   set ns.errors = ns.errors + ['ump_pxe_version: latest, present or a release, v1.2.3'] -%}
+      {%- endif -%}
+      {%- if ump_pxe_storage is not match('^https?://\\S+$') -%}
+      {%-   set ns.errors = ns.errors + ['ump_pxe_storage: an http or https URL'] -%}
+      {%- endif -%}
+      {{ {'sites': ns.sites, 'errors': ns.errors} }}
+
+- name: Refuse invalid sites
+  ansible.builtin.assert:
+    that: __ump_pxe_read.errors == []
+    fail_msg: "ump_pxe: {{ inventory_hostname }}: {{ __ump_pxe_read.errors | join('; ') }}"
+    quiet: true
+
+# The package, the iPXE binaries, systemd-creds, the IPv4 addresses
+# (interface, address/prefix), the sites the role served (their env
+# files, with its first line) and the files of their credentials.
+- name: Look at the host
+  ansible.builtin.shell: |
+    if command -v dpkg-query >/dev/null; then
+      echo format deb
+      dpkg-query -W -f '${Status} ${Version}\n' ump 2>/dev/null | sed -n 's/^install ok installed /installed /p'
+      dpkg-query -W -f '${Status}\n' ipxe 2>/dev/null | grep -qx 'install ok installed' && echo ipxe
+    elif command -v rpm >/dev/null; then
+      echo format rpm
+      rpm -q --qf 'installed %{VERSION}\n' ump 2>/dev/null | grep '^installed '
+      rpm -q ipxe-bootimgs-x86 ipxe-bootimgs-aarch64 >/dev/null 2>&1 && echo ipxe
+    fi
+    echo "machine $(uname -m)"
+    command -v systemd-creds >/dev/null && echo systemd-creds
+    ip -o -4 address show 2>/dev/null | awk '{sub(/@.*/, "", $2); print "address", $2, $4}'
+    grep -lxF '{{ __ump_pxe_marker }}' /etc/ump/pxe/*.env 2>/dev/null | sed -n 's|^/etc/ump/pxe/\(.*\)\.env$|site \1|p'
+    for f in /etc/ump/pxe/*.credentials/* /etc/ump/pxe/*.credentials/.[!.]*; do
+      test -e "$f" && echo "credential $f"
+    done
+    true
+  check_mode: false
+  changed_when: false
+  register: __ump_pxe_probe
+
+# Each site on the host: its interface and address in the network, where
+# HTTP and TFTP listen, and the rules the firewall gets.
+- name: Select the sites of this host
+  ansible.builtin.set_fact:
+    __ump_pxe_host: >-
+      {%- macro ipv4(s) -%}
+      {%-   if s is string and s is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$') and s.split('.') | map('int') | max <= 255 -%}
+      {%-     set o = s.split('.') | map('int') | list -%}
+      {{-     ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3] -}}
+      {%-   else -%}-1{%- endif -%}
+      {%- endmacro -%}
+      {%- set lines = __ump_pxe_probe.stdout_lines -%}
+      {%- set addresses = lines | select('match', '^address \\S+ \\S+$') | map('split', ' ') | list -%}
+      {%- set ns = namespace(sites=[], errors=[], listen=[]) -%}
+      {%- for s in __ump_pxe_read.sites -%}
+      {%-   set c = namespace(found=[]) -%}
+      {%-   for a in addresses -%}
+      {%-     set ip = a[2].split('/')[0] -%}
+      {%-     if ipv4(ip) | int >= 0 and ipv4(ip) | int // s.size == s.net // s.size and s.interface in [none, a[1]] -%}
+      {%-       set c.found = c.found + [[a[1], ip]] -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%-   set interfaces = c.found | map('first') | unique | list -%}
+      {%-   if not c.found -%}
+      {%-     set ns.errors = ns.errors + ['site ' ~ s.name ~ ': ' ~ (s.interface ~ ' has' if s.interface else inventory_hostname ~ ' has')
+                                         ~ ' no address in ' ~ s.network] -%}
+      {%-   elif interfaces | length > 1 -%}
+      {%-     set ns.errors = ns.errors + ['site ' ~ s.name ~ ': addresses in ' ~ s.network ~ ' on ' ~ interfaces | join(', ')
+                                         ~ '; set its interface'] -%}
+      {%-   else -%}
+      {%-     set http = s.http or c.found[0][1] ~ ':8067' -%}
+      {%-     set tftp = c.found[0][1] ~ ':69' if s.tftp is sameas true else s.tftp if s.tftp is string else none -%}
+      {%-     set rules = [{'proto': 'tcp', 'port': http.rsplit(':', 1)[1] | int, 'sources': [s.network], 'interface': interfaces[0],
+                            'comment': ('http ' ~ s.name)[:64]}]
+                        + ([{'proto': 'udp', 'port': tftp.rsplit(':', 1)[1] | int, 'sources': [s.network], 'interface': interfaces[0],
+                             'comment': ('tftp ' ~ s.name)[:64]}] if tftp else []) -%}
+      {%-     set ns.listen = ns.listen + [[s.name, 'tcp', http]] + ([[s.name, 'udp', tftp]] if tftp else []) -%}
+      {%-     set ns.sites = ns.sites + [s | combine({'interface': interfaces[0], 'http': http, 'tftp': tftp, 'rules': rules,
+                'env': [['UMP_STATE', s.state], ['UMP_PXE_HTTP', http]] + ([['UMP_PXE_TFTP', tftp]] if tftp else []) + s.environment})] -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- for a in ns.listen -%}
+      {%-   for b in ns.listen[loop.index:] -%}
+      {%-     set ha, pa = a[2].rsplit(':', 1) -%}
+      {%-     set hb, pb = b[2].rsplit(':', 1) -%}
+      {%-     if a[1] == b[1] and pa | int == pb | int and (ha == hb or ha in ['', '0.0.0.0', '[::]'] or hb in ['', '0.0.0.0', '[::]']) -%}
+      {%-       set ns.errors = ns.errors + ['sites ' ~ a[0] ~ ' and ' ~ b[0] ~ ': ' ~ a[1] ~ ' on ' ~ a[2] ~ ' and ' ~ b[2]] -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {%- set machine = (lines | select('match', '^machine ') | first | default('machine '))[8:] -%}
+      {{ {'sites': ns.sites, 'errors': ns.errors,
+          'format': (lines | select('match', '^format ') | first | default('format '))[7:],
+          'installed': lines | select('match', '^installed ') | map('regex_replace', '^installed ', '') | first | default(none),
+          'arch': {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}[machine] | default(none),
+          'machine': machine,
+          'ipxe': 'ipxe' in lines, 'creds': 'systemd-creds' in lines,
+          'served': lines | select('match', '^site ') | map('regex_replace', '^site ', '') | list,
+          'credentials': lines | select('match', '^credential ') | map('regex_replace', '^credential ', '') | list} }}
+
+- name: Refuse sites this host cannot serve
+  ansible.builtin.assert:
+    that:
+      - __ump_pxe_host.errors == []
+      - __ump_pxe_host.sites == [] or __ump_pxe_host.format in ['deb', 'rpm'] and __ump_pxe_host.arch is not none
+      - __ump_pxe_host.sites | map(attribute='credentials') | select | list == [] or not ump_pxe_credentials_encrypted
+        or __ump_pxe_host.creds
+    fail_msg: >-
+      ump_pxe: {{ inventory_hostname }}: {{ (__ump_pxe_host.errors
+        + ([] if __ump_pxe_host.sites == [] or __ump_pxe_host.format in ['deb', 'rpm']
+           else ['neither dpkg nor rpm: no package of ump for it'])
+        + ([] if __ump_pxe_host.sites == [] or __ump_pxe_host.arch is not none
+           else ['no package of ump for ' ~ __ump_pxe_host.machine])
+        + ([] if __ump_pxe_host.sites | map(attribute='credentials') | select | list == [] or not ump_pxe_credentials_encrypted
+              or __ump_pxe_host.creds
+           else ['no systemd-creds (systemd 250 or later) to encrypt the credentials; or ump_pxe_credentials_encrypted: false']))
+        | join('; ') }}
+    quiet: true
+
+# --- the package ---------------------------------------------------------
+
+# The release to install: the one asked for, or the latest of the storage;
+# none ('') when the installed one stays. With no sites the package stays
+# as it is.
+- name: Read the latest release of ump
+  ansible.builtin.uri:
+    url: "{{ __ump_pxe_storage }}/pkg/latest/VERSION"
+    return_content: true
+  check_mode: false
+  register: __ump_pxe_latest
+  when: >-
+    __ump_pxe_host.sites != []
+    and (ump_pxe_version == 'latest' or ump_pxe_version == 'present' and __ump_pxe_host.installed is none)
+
+- name: Select the release
+  ansible.builtin.set_fact:
+    __ump_pxe_release: >-
+      {{ '' if __ump_pxe_host.sites == []
+         else __ump_pxe_latest.content | trim if __ump_pxe_latest is not skipped
+         else '' if ump_pxe_version == 'present'
+         else 'v' ~ ump_pxe_version | regex_replace('^v', '') }}
+
+- name: Refuse a release that is none
+  ansible.builtin.assert:
+    that: __ump_pxe_release == '' or __ump_pxe_release is match(__ump_pxe_re_release)
+    fail_msg: "ump_pxe: {{ __ump_pxe_storage }}/pkg/latest/VERSION holds no release of ump: {{ __ump_pxe_release }}"
+    quiet: true
+
+# The package's version as packaging/build.sh of ump has it: v0.8.0 is
+# 0.8.0, v0.8.0-3-gabc1234 0.8.0+3.gabc1234.
+- name: Install ump {{ __ump_pxe_release }}
+  when: __ump_pxe_release != '' and __ump_pxe_host.installed != __ump_pxe_version
+  vars:
+    __ump_pxe_version: >-
+      {{ __ump_pxe_release | regex_replace('^v', '') | regex_replace('-dirty$', '+dirty')
+         | regex_replace('-([0-9]+)-g([0-9a-f]+)(\+dirty)?$', '+\1.g\2\3') | regex_replace('\+([^+]*)\+dirty$', '+\1.dirty') }}
+    __ump_pxe_base: "{{ __ump_pxe_storage }}/pkg/v/{{ __ump_pxe_release }}"
+    __ump_pxe_file: >-
+      {{ ('^ump_' ~ __ump_pxe_version | regex_escape ~ '_' ~ __ump_pxe_host.arch ~ '[.]deb$')
+         if __ump_pxe_host.format == 'deb' else
+         ('^ump-' ~ __ump_pxe_version | regex_escape ~ '-[^-/]+[.]' ~ {'amd64': 'x86_64', 'arm64': 'aarch64'}[__ump_pxe_host.arch] ~ '[.]rpm$') }}
+  block:
+    - name: Read the checksums of the packages of {{ __ump_pxe_release }}
+      ansible.builtin.uri:
+        url: "{{ __ump_pxe_base }}/SHA256SUMS"
+        return_content: true
+      check_mode: false
+      register: __ump_pxe_sums
+
+    - name: Select the package
+      ansible.builtin.set_fact:
+        __ump_pxe_package: >-
+          {{ __ump_pxe_sums.content.splitlines() | map('split') | selectattr('1', 'defined')
+             | selectattr('0', 'match', '^[0-9a-f]{64}$') | selectattr('1', 'match', __ump_pxe_file) | first | default([]) }}
+
+    - name: Refuse a release without a package for this host
+      ansible.builtin.assert:
+        that: __ump_pxe_package != []
+        fail_msg: >-
+          ump_pxe: {{ __ump_pxe_base }}/SHA256SUMS lists no {{ __ump_pxe_host.format }} package of ump
+          {{ __ump_pxe_release }} for {{ __ump_pxe_host.machine }}
+        quiet: true
+
+    # Check mode leaves the package out.
+    - name: Directory for the package
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ump-pxe.
+      register: __ump_pxe_tmp
+
+    - name: Download {{ __ump_pxe_package[1] }}
+      ansible.builtin.get_url:
+        url: "{{ __ump_pxe_base }}/{{ __ump_pxe_package[1] }}"
+        dest: "{{ __ump_pxe_tmp.path }}/{{ __ump_pxe_package[1] }}"
+        checksum: sha256:{{ __ump_pxe_package[0] }}
+        mode: "0644"
+      when: not ansible_check_mode
+
+    - name: Package {{ __ump_pxe_package[1] }} (Debian, Ubuntu)
+      ansible.builtin.apt:
+        deb: "{{ __ump_pxe_tmp.path }}/{{ __ump_pxe_package[1] }}"
+        allow_downgrade: true
+      when: __ump_pxe_host.format == 'deb' and not ansible_check_mode
+
+    - name: Package {{ __ump_pxe_package[1] }} (Fedora, RHEL)
+      ansible.builtin.dnf:
+        name: "{{ __ump_pxe_tmp.path }}/{{ __ump_pxe_package[1] }}"
+        disable_gpg_check: true  # checked against SHA256SUMS
+        allow_downgrade: true
+      when: __ump_pxe_host.format == 'rpm' and not ansible_check_mode
+
+  always:
+    - name: Remove the directory for the package
+      ansible.builtin.file:
+        path: "{{ __ump_pxe_tmp.path }}"
+        state: absent
+      when: __ump_pxe_tmp.path is defined
+
+# TFTP serves the distribution's iPXE binaries, which the package
+# recommends; installed when missing, then with fresh lists. Check mode,
+# which reads no fresh lists, leaves them out.
+- name: Package ipxe (Debian, Ubuntu)
+  ansible.builtin.apt:
+    name: ipxe
+    update_cache: true
+  when: >-
+    __ump_pxe_host.format == 'deb' and not __ump_pxe_host.ipxe and not ansible_check_mode
+    and __ump_pxe_host.sites | selectattr('tftp') | list != []
+
+- name: Packages ipxe-bootimgs-x86 and ipxe-bootimgs-aarch64 (Fedora, RHEL)
+  ansible.builtin.dnf:
+    name: [ipxe-bootimgs-x86, ipxe-bootimgs-aarch64]
+  when: >-
+    __ump_pxe_host.format == 'rpm' and not __ump_pxe_host.ipxe and not ansible_check_mode
+    and __ump_pxe_host.sites | selectattr('tftp') | list != []
+
+# --- sites taken out -----------------------------------------------------
+
+# The sites whose env file is the role's and that are no longer in
+# ump_pxe_sites: stopped and disabled before a new site may take their
+# port; their files go, those of others stay.
+- name: Select the sites taken out
+  ansible.builtin.set_fact:
+    __ump_pxe_gone: "{{ __ump_pxe_host.served | difference(__ump_pxe_host.sites | map(attribute='name')) | sort }}"
+
+- name: Stop the sites taken out
+  ansible.builtin.systemd_service:
+    name: ump-pxe@{{ item }}.service
+    state: stopped
+    enabled: false
+  loop: "{{ __ump_pxe_gone }}"
+  register: __ump_pxe_stopped
+  failed_when: __ump_pxe_stopped is failed and 'Could not find the requested service' not in __ump_pxe_stopped.msg | default('')
+
+- name: Remove the files of the sites taken out
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ __ump_pxe_gone | map('regex_replace', '^(.*)$', '/etc/ump/pxe/\1.env') | list
+       + __ump_pxe_gone | map('regex_replace', '^(.*)$', '/etc/ump/pxe/\1.credentials') | list
+       + __ump_pxe_gone | map('regex_replace', '^(.*)$', '/etc/systemd/system/ump-pxe@\1.service.d/ofzhur-ump-pxe.conf') | list
+       + __ump_pxe_gone | map('regex_replace', '^(.*)$', '/etc/systemd/system/ump-pxe-check@\1.service.d/ofzhur-ump-pxe.conf') | list }}
+  register: __ump_pxe_removed
+
+# Their drop-in directories, when nothing else is in them.
+- name: Remove the empty drop-in directories of the sites taken out
+  ansible.builtin.shell: |
+    for d in {% for s in __ump_pxe_gone %}/etc/systemd/system/ump-pxe@{{ s }}.service.d /etc/systemd/system/ump-pxe-check@{{ s }}.service.d {% endfor %}; do
+      test -d "$d" && rmdir "$d" 2>/dev/null && echo "removed $d"
+    done
+    true
+  register: __ump_pxe_rmdir
+  changed_when: __ump_pxe_rmdir.stdout != ''
+  when: __ump_pxe_gone != [] and not ansible_check_mode
+
+# --- the sites -----------------------------------------------------------
+
+- name: Directory /etc/ump/pxe
+  ansible.builtin.file:
+    path: /etc/ump/pxe
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: __ump_pxe_host.sites != []
+
+# Read by systemd, not by the server: root's alone.
+- name: Env files
+  ansible.builtin.template:
+    src: site.env.j2
+    dest: /etc/ump/pxe/{{ __ump_pxe_site.name }}.env
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ __ump_pxe_host.sites }}"
+  loop_control:
+    loop_var: __ump_pxe_site
+    label: /etc/ump/pxe/{{ __ump_pxe_site.name }}.env
+  register: __ump_pxe_env
+
+- name: Directories of the credentials
+  ansible.builtin.file:
+    path: /etc/ump/pxe/{{ item.name }}.credentials
+    state: "{{ 'directory' if item.credentials else 'absent' }}"
+    owner: root
+    group: root
+    mode: "0700"
+  loop: "{{ __ump_pxe_host.sites }}"
+  loop_control:
+    label: /etc/ump/pxe/{{ item.name }}.credentials
+  register: __ump_pxe_credentials_dirs
+
+# The credentials of each site, [site, name]: no value.
+- name: Select the credentials
+  ansible.builtin.set_fact:
+    __ump_pxe_pairs: >-
+      {%- set ns = namespace(pairs=[]) -%}
+      {%- for s in __ump_pxe_host.sites -%}
+      {%-   for name in s.credentials -%}
+      {%-     set ns.pairs = ns.pairs + [[s.name, name]] -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {{ ns.pairs }}
+
+# Written when they differ from what the file holds, decrypted: every
+# encryption differs. The value goes on stdin alone, never into a log.
+- name: Credentials
+  ansible.builtin.shell: |
+    f=/etc/ump/pxe/{{ item.0 }}.credentials/{{ item.1 }}
+    value=$(cat)
+    {% if ump_pxe_credentials_encrypted %}
+    current=$(systemd-creds decrypt --name={{ item.1 }} "$f" - 2>/dev/null) || current=
+    {% else %}
+    current=$(cat "$f" 2>/dev/null) || current=
+    {% endif %}
+    test -n "$current" && test "$current" = "$value" && exit 0
+    echo changed
+    {% if not ansible_check_mode %}
+    umask 077
+    {% if ump_pxe_credentials_encrypted %}
+    printf %s "$value" | systemd-creds encrypt --with-key=host --name={{ item.1 }} - "$f.new"
+    {% else %}
+    printf %s "$value" > "$f.new"
+    {% endif %}
+    mv -f "$f.new" "$f"
+    {% endif %}
+  args:
+    stdin: >-
+      {{ ((ump_pxe_sites | selectattr('name', 'equalto', item.0) | first).credentials
+          | default(ump_pxe_credentials, true))[item.1] | string }}
+    stdin_add_newline: false
+  loop: "{{ __ump_pxe_pairs }}"
+  check_mode: false
+  changed_when: "'changed' in __ump_pxe_credential.stdout"
+  register: __ump_pxe_credential
+  no_log: true
+
+# What else the directories of the sites' credentials hold: those taken
+# out, and what a run cut short left.
+- name: Remove the credentials taken out
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ __ump_pxe_host.credentials
+       | select('match', '^/etc/ump/pxe/(' ~ __ump_pxe_host.sites | selectattr('credentials') | map(attribute='name') | join('|') ~ ')[.]')
+       | reject('in', __ump_pxe_pairs | map('join', '.credentials/') | map('regex_replace', '^', '/etc/ump/pxe/') | list)
+       | list }}
+  register: __ump_pxe_credentials_removed
+
+# For each site with credentials and each unit, the server's and its
+# check's: the credentials.
+- name: Drop-in directories
+  ansible.builtin.file:
+    path: /etc/systemd/system/{{ item.1 }}@{{ item.0.name }}.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ __ump_pxe_host.sites | product(['ump-pxe', 'ump-pxe-check']) | list }}"
+  loop_control:
+    label: "{{ item.1 }}@{{ item.0.name }}.service.d"
+  when: item.0.credentials != []
+
+- name: Drop-ins
+  ansible.builtin.template:
+    src: dropin.conf.j2
+    dest: /etc/systemd/system/{{ __ump_pxe_dropin.1 }}@{{ __ump_pxe_dropin.0.name }}.service.d/ofzhur-ump-pxe.conf
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ __ump_pxe_host.sites | product(['ump-pxe', 'ump-pxe-check']) | list }}"
+  loop_control:
+    loop_var: __ump_pxe_dropin
+    label: "{{ __ump_pxe_dropin.1 }}@{{ __ump_pxe_dropin.0.name }}.service.d/ofzhur-ump-pxe.conf"
+  when: __ump_pxe_dropin.0.credentials != []
+  register: __ump_pxe_dropins
+
+- name: Remove the drop-ins no site needs
+  ansible.builtin.file:
+    path: /etc/systemd/system/{{ item.1 }}@{{ item.0.name }}.service.d/ofzhur-ump-pxe.conf
+    state: absent
+  loop: "{{ __ump_pxe_host.sites | product(['ump-pxe', 'ump-pxe-check']) | list }}"
+  loop_control:
+    label: "{{ item.1 }}@{{ item.0.name }}.service.d/ofzhur-ump-pxe.conf"
+  when: item.0.credentials == []
+  register: __ump_pxe_dropins_removed
+
+# The sites whose env file, credentials or drop-ins changed. The package's
+# upgrade restarts the running sites itself.
+- name: Select the sites to restart
+  ansible.builtin.set_fact:
+    __ump_pxe_restart: >-
+      {{ (__ump_pxe_env.results | selectattr('changed') | map(attribute='__ump_pxe_site.name') | list
+          + __ump_pxe_credentials_dirs.results | selectattr('changed') | map(attribute='item.name') | list
+          + __ump_pxe_credential.results | default([]) | map(attribute='changed') | zip(__ump_pxe_pairs)
+            | selectattr('0') | map(attribute='1.0') | list
+          + __ump_pxe_credentials_removed.results | selectattr('changed') | map(attribute='item')
+            | map('regex_replace', '^/etc/ump/pxe/(.*)[.]credentials/.*$', '\1') | list
+          + __ump_pxe_dropins.results | selectattr('changed') | map(attribute='__ump_pxe_dropin.0.name') | list
+          + __ump_pxe_dropins_removed.results | selectattr('changed') | map(attribute='item.0.name') | list)
+         | unique | sort }}
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: >-
+    (__ump_pxe_dropins.results + __ump_pxe_dropins_removed.results) | selectattr('changed') | list != []
+    or __ump_pxe_removed.results | selectattr('changed') | map(attribute='item') | select('search', '[.]conf$') | list != []
+    or __ump_pxe_rmdir is changed
+
+# Without the package in check mode there is no unit to tell about.
+- name: Restart the sites whose settings changed
+  ansible.builtin.systemd_service:
+    name: ump-pxe@{{ item }}.service
+    state: restarted
+  loop: "{{ __ump_pxe_restart }}"
+  when: not ansible_check_mode or __ump_pxe_host.installed is not none
+
+- name: Enable and start the sites
+  ansible.builtin.systemd_service:
+    name: ump-pxe@{{ item.name }}.service
+    enabled: true
+    state: started
+  loop: "{{ __ump_pxe_host.sites }}"
+  loop_control:
+    label: ump-pxe@{{ item.name }}
+  when: not ansible_check_mode or __ump_pxe_host.installed is not none
+
+# HTTP and TFTP of every site, from its network on its interface; no site,
+# or no firewall wanted: withdrawn.
+- name: Announce the sites to the firewall
+  ansible.builtin.include_role:
+    name: ofzhur.ansible.firewall
+    tasks_from: announce
+  vars:
+    firewall_announce:
+      name: ump-pxe
+      rules: "{{ __ump_pxe_host.sites | map(attribute='rules') | flatten(levels=1) if ump_pxe_firewall else [] }}"

@@ -5,8 +5,11 @@
 users: []
 users_groups: []
 
-# Shell of a user without one.
-users_shell: /bin/bash
+# Shell of a user without one: bash, a package on FreeBSD.
+users_shell: "{{ '/usr/local/bin/bash' if ansible_facts.system | default('Linux', true) == 'FreeBSD' else '/bin/bash' }}"
+
+# Where sudo reads its drop-ins: the package's directory on FreeBSD.
+users_sudoers_dir: "{{ '/usr/local/etc/sudoers.d' if ansible_facts.system | default('Linux', true) == 'FreeBSD' else '/etc/sudoers.d' }}"
 
 # Users that no entry may remove, give keys or take sudo from: root and
 # the server's administrator, ump_admin, whom ump's own runs log in as.

@@ -59,6 +59,18 @@ def plain(value):
     return value
 
 
+# Appended to a play of a test: the facts of its hosts that have the
+# variable test_system say they run that system, as gathered facts would.
+OTHER_SYSTEM = """\
+  pre_tasks:
+    - name: Another system
+      ansible.builtin.set_fact:
+        system: "{{ test_system }}"
+        cacheable: true
+      when: test_system is defined
+"""
+
+
 class Infra:
     """A temporary infrastructure repository with the push template as ansible.cfg."""
 

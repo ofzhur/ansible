@@ -24,6 +24,6 @@
   listen: ofzhur.ansible.firewall
 
 - name: Apply the firewall
-  ansible.builtin.include_tasks: "{{ role_path }}/tasks/main.yml"
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/linux.yml"
   when: __firewall_in_place.rc == 0
   listen: ofzhur.ansible.firewall

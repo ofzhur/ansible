@@ -85,7 +85,7 @@ class Checks(unittest.TestCase):
         return self.infra(settings).run('ansible-playbook', 'playbooks/pxe.yml', '--check', '-e', 'ansible_become=false',
                                         *args, env=CHECK_ENV)
 
-    def assertRefused(self, settings, *messages, ok=2):
+    def assertRefused(self, settings, *messages, ok=3):
         r = self.run_role(settings)
         self.assertNotEqual(r.returncode, 0, r.stdout)
         squeezed = ' '.join(r.stdout.split())
@@ -93,6 +93,16 @@ class Checks(unittest.TestCase):
             self.assertIn(m, squeezed)
         counts = recap(r.stdout)['web-01']
         self.assertEqual((counts['ok'], counts['changed'], counts['failed']), (ok, 0, 1))
+
+    def test_other_system(self):
+        # a host whose facts say it runs another system is left as it is, with one line
+        i = self.infra()
+        i.write('playbooks/pxe.yml', PLAYBOOK.replace('    - ofzhur.ansible.firewall\n', '') + test_host.OTHER_SYSTEM)
+        i.write('inventory/host_vars/web-01.yml', 'test_system: FreeBSD\n')
+        r = i.run('ansible-playbook', 'playbooks/pxe.yml', '-e', 'ansible_become=false', env=CHECK_ENV)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('role ump_pxe: Linux only; skipped on FreeBSD', r.stdout)
+        self.assertEqual(recap(r.stdout)['web-01']['changed'], 0)
 
     def assertPassed(self, r):
         # the checks pass; the run goes on to the host (no interpreter there)

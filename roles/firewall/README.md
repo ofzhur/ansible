@@ -221,5 +221,7 @@ changes nothing. Check mode changes nothing; without `python3-apt` it
 leaves the package out.
 
 Platforms: Ubuntu, Debian, Arch Linux; tested on Ubuntu 24.04 and
-Debian 13, one host with the `nftables.service` of Arch Linux. Modules:
-`ansible.builtin` only.
+Debian 13, one host with the `nftables.service` of Arch Linux. On a
+host of another system (FreeBSD) the role and an announcement change
+nothing and say so in one line, so a play over a mixed fleet goes on.
+Modules: `ansible.builtin` only.

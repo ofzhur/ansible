@@ -109,13 +109,14 @@
   no_log: "{{ item.item.password is defined }}"
   when: item.item.get('keys') is not none and item.home is defined
 
-# sudo skips files in /etc/sudoers.d whose name has a dot.
+# sudo skips files in its drop-in directory whose name has a dot. The
+# group by its number: 0 is root on Linux and wheel on FreeBSD.
 - name: Sudo
   ansible.builtin.copy:
     content: "{{ item.name }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
-    dest: /etc/sudoers.d/{{ item.name | replace('.', '_') }}
+    dest: "{{ users_sudoers_dir }}/{{ item.name | replace('.', '_') }}"
     owner: root
-    group: root
+    group: "0"
     mode: "0440"
     validate: visudo -cf %s
   loop: "{{ __users_selected }}"
@@ -126,7 +127,7 @@
 
 - name: No sudo
   ansible.builtin.file:
-    path: /etc/sudoers.d/{{ item.name | replace('.', '_') }}
+    path: "{{ users_sudoers_dir }}/{{ item.name | replace('.', '_') }}"
     state: absent
   loop: "{{ __users_selected }}"
   loop_control:

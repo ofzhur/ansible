@@ -111,9 +111,15 @@ argument_specs:
             type: list
             elements: str
       users_shell:
-        description: Shell of a user without O(users[].shell).
+        description:
+          - Shell of a user without O(users[].shell).
+          - Default C(/bin/bash); on FreeBSD C(/usr/local/bin/bash), where bash is a package.
         type: str
-        default: /bin/bash
+      users_sudoers_dir:
+        description:
+          - The directory of sudo's drop-ins, where O(users[].sudo) writes a file per user.
+          - Default C(/etc/sudoers.d); on FreeBSD C(/usr/local/etc/sudoers.d), the package's.
+        type: str
       users_protected:
         description:
           - Users that no entry may manage.

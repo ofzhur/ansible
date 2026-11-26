@@ -1,0 +1,7 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# A host of another system than Linux: nothing is changed on it.
+- name: Linux only
+  ansible.builtin.debug:
+    msg: "role ump_pxe: Linux only; skipped on {{ ansible_facts.system }}"

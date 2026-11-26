@@ -179,6 +179,9 @@ for every machine that runs Ansible.
   no configuration yet (it has not run) is left out of it, with a note,
   until it runs. A peer goes when it left the network or the inventory,
   or is isolated now.
+- A host whose facts say it runs another system than Linux (FreeBSD) is
+  no peer and no gateway: the role skips it there, and the Linux hosts
+  take it out of their configuration, with a note.
 - Whoever can write the cache can put a key into the configuration of a
   host: give the machines no more than their part
   ([Storages](../../README.md#storages)).
@@ -449,5 +452,7 @@ type fails it too (`meta/argument_specs.yml`, also shown by
 
 Platforms: Ubuntu, Debian, Arch Linux, with WireGuard in the kernel
 (Linux 5.6 or later); tested on Ubuntu 24.04 and Debian 13. A tunnel
-needs nftables, installed where missing (`apt`, `pacman`). Modules:
-`ansible.builtin` only.
+needs nftables, installed where missing (`apt`, `pacman`). On a host
+of another system (FreeBSD) the role changes nothing and says so in one
+line; the Linux hosts leave it out of the mesh, with a note, and refuse
+it as a gateway. Modules: `ansible.builtin` only.

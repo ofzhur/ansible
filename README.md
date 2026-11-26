@@ -19,6 +19,11 @@ used by every infrastructure that includes it. Servers are installed by
 Requires ansible-core 2.16 or later. Plugins use Python's standard library
 only, roles `ansible.builtin` modules only.
 
+The servers are Linux ones, and FreeBSD as ump installs it: the playbook
+`base` with the role `users` runs on both. The roles `firewall`,
+`wireguard` and `ump_pxe` are for Linux and leave a FreeBSD host as it
+is, with one line, so that a play over a mixed fleet goes on.
+
 ## Use it from an infrastructure repository
 
 The collection goes under `collections/` of the repository, where the

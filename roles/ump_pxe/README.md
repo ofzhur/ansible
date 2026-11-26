@@ -147,4 +147,6 @@ An unknown key or a wrong type fails the run before any change
 
 Platforms: Debian, Ubuntu, Fedora, RHEL, with systemd (on Fedora and
 RHEL the ports opened by hand, see [Firewall](#firewall)); tested on
-Ubuntu 24.04 and Debian 13. Modules: `ansible.builtin` only.
+Ubuntu 24.04 and Debian 13. On a host of another system (FreeBSD) the
+role changes nothing and says so in one line. Modules:
+`ansible.builtin` only.

@@ -125,7 +125,7 @@ class Checks(unittest.TestCase):
                            'inventory/group_vars/all.yml': 'wireguard_isolation: [common]\n'})
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn('TASK [ofzhur.ansible.wireguard : Look for /etc/wireguard]', r.stdout)
-        self.assertEqual(recap(r.stdout)['web-01']['ok'], 8)
+        self.assertEqual(recap(r.stdout)['web-01']['ok'], 9)
         # with a tunnel, its gateway named either way
         for tunnel in ('gw2', '{host: gw, network: lab}'):
             with self.subTest(tunnel):
@@ -133,7 +133,7 @@ class Checks(unittest.TestCase):
                                    f'wireguard_tunnel: {tunnel}\nwireguard_tunnel_direct: [192.0.2.0/24, 198.51.100.7/32]\n'
                                    'wireguard_tunnel_mark: 0x80000000\nwireguard_tunnel_table: 100\nwireguard_tunnel_priority: 1\n'})
                 self.assertIn('TASK [ofzhur.ansible.wireguard : Look for /etc/wireguard]', r.stdout)
-                self.assertEqual(recap(r.stdout)['web-01']['ok'], 8)
+                self.assertEqual(recap(r.stdout)['web-01']['ok'], 9)
 
     def test_wrong_type(self):
         cases = {
@@ -173,7 +173,7 @@ class Checks(unittest.TestCase):
         }
         for name, (host_vars, message) in cases.items():
             with self.subTest(name):
-                self.assertRefused({'inventory/host_vars/web-01.yml': host_vars}, message, ok=3)
+                self.assertRefused({'inventory/host_vars/web-01.yml': host_vars}, message, ok=4)
 
     def test_invalid_tunnel(self):
         cases = {
@@ -200,12 +200,37 @@ class Checks(unittest.TestCase):
         }
         for name, (host_vars, message) in cases.items():
             with self.subTest(name):
-                self.assertRefused({**GATEWAYS, 'inventory/host_vars/web-01.yml': host_vars}, message, ok=6)
+                self.assertRefused({**GATEWAYS, 'inventory/host_vars/web-01.yml': host_vars}, message, ok=7)
         # a gateway isolated from the host, its groups sharing none of the host's
         self.assertRefused({**GATEWAYS, 'inventory/host_vars/web-01.yml': 'wireguard_tunnel: gw2\nwireguard_groups: [foo]\n',
                             'inventory/host_vars/gw2.yml': 'wireguard_groups: [bar]\n'},
                            'wireguard_tunnel: web-01 and gw2 are isolated in default (groups foo; bar): no tunnel between them',
-                           ok=6)
+                           ok=7)
+
+    def test_other_system(self):
+        # a host whose facts say it runs another system is left as it is, with one line
+        i = self.infra({'playbooks/wireguard.yml': PLAYBOOK + test_host.OTHER_SYSTEM, 'inventory/hosts/web-01.yml': LOCAL,
+                        'inventory/host_vars/web-01.yml': 'test_system: FreeBSD\n'})
+        r = i.run('ansible-playbook', 'playbooks/wireguard.yml', '-e', 'ansible_become=false', *AS_UMP, env=CHECK_ENV)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(says(r, 'role wireguard: Linux only; skipped on FreeBSD'), r.stdout)
+        self.assertEqual(recap(r.stdout)['web-01']['changed'], 0)
+
+    def test_gateway_of_another_system(self):
+        # a gateway whose facts say it runs another system is no gateway
+        playbook = PLAYBOOK + """\
+  pre_tasks:
+    - name: The gateway runs another system
+      ansible.builtin.set_fact:
+        system: FreeBSD
+        cacheable: true
+      delegate_to: gw2
+      delegate_facts: true
+"""
+        r = self.run_role({**GATEWAYS, 'playbooks/wireguard.yml': playbook,
+                           'inventory/host_vars/web-01.yml': 'wireguard_tunnel: gw2\n'})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn('wireguard_tunnel: gw2 runs FreeBSD; a gateway is a Linux host', ' '.join(r.stdout.split()))
 
     def test_outside_the_inventory(self):
         # the other hosts would not see a role parameter or a play variable
@@ -708,6 +733,37 @@ class Mesh(unittest.TestCase):
         self.assertEqual(self.ifindexes('abcde'), before)
         self.assertRoutes('a', 'default', 'b')
         self.assertRoutes('c', 'lab.1', 'f')
+        self.assertUnchanged(self.play())
+
+    def test_11_other_system(self):
+        # f's facts say it runs FreeBSD: the role leaves f as it is, with one line; the others take it out of
+        # the mesh, with a note, and their interfaces stay. Linux again, it is their peer again.
+        playbook = PLAYBOOK_FIREWALL if FIREWALL else PLAYBOOK
+        self.infra.write('playbooks/wireguard.yml', playbook + test_host.OTHER_SYSTEM)
+        self.addCleanup(self.infra.write, 'playbooks/wireguard.yml', playbook)
+        before = self.ifindexes('abcde')
+        keys = {n: self.public_key('f', n) for n in self.networks['f']}
+        self.infra.write('inventory/host_vars/f.yml', 'test_system: FreeBSD\n')
+        r = self.play()
+        self.assertTrue(says(r, 'role wireguard: Linux only; skipped on FreeBSD'), r.stdout)
+        self.assertTrue(says(r, 'wireguard: lab.1: f: it runs FreeBSD, and the mesh is of Linux hosts; no peer'), r.stdout)
+        for host in 'abcde':
+            for n in self.networks[host]:
+                self.assertNotIn(keys.get(n, 'no key'), self.out(host, f'wg show wg-{n} peers'), f'{host} {n}')
+        self.assertPeers('c', 'lab.1', [])
+        self.assertEqual(self.ifindexes('abcde'), before)
+        self.assertEqual(self.out('f', 'wg show interfaces').split(), [f'wg-{n}' for n in sorted(self.networks['f'])])
+        if FIREWALL:
+            self.assertTrue(says(r, 'role firewall: Linux only; skipped on FreeBSD'), r.stdout)
+            self.assertNotIn(self.addresses['f'], self.ruleset('c'))
+        self.assertUnchanged(self.play())
+
+        os.remove(os.path.join(self.infra.dir, 'inventory', 'host_vars', 'f.yml'))
+        self.forget('f')
+        self.play()
+        self.assertPeers('c', 'lab.1', ['f'])
+        self.assertReaches('f', '10.0.1.3')
+        self.assertEqual(self.ifindexes('abcde'), before)
         self.assertUnchanged(self.play())
 
     def test_12_outside_the_play(self):

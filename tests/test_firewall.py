@@ -119,6 +119,22 @@ class Checks(unittest.TestCase):
                      'firewall_ssh_sources', 'accept_from'):
             self.assertIn(word, re.sub(r'\x1b\[[0-9;]*m', '', r.stdout))
 
+    def test_other_system(self):
+        # a host whose facts say it runs another system: the role and an announcement leave it as it is,
+        # each with one line
+        i = self.infra({'playbooks/firewall.yml': PLAYBOOK + test_host.OTHER_SYSTEM,
+                        'playbooks/announce.yml': ANNOUNCE.replace('  tasks:\n', test_host.OTHER_SYSTEM + '  tasks:\n'),
+                        'inventory/host_vars/web-01.yml': 'test_system: FreeBSD\n'})
+        r = i.run('ansible-playbook', 'playbooks/firewall.yml', '-e', 'ansible_become=false', env=CHECK_ENV)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('role firewall: Linux only; skipped on FreeBSD', r.stdout)
+        self.assertEqual(recap(r.stdout)['web-01']['changed'], 0)
+        r = i.run('ansible-playbook', 'playbooks/announce.yml', '-e', 'ansible_become=false', '-e', 'target=web-01',
+                  '-e', '{"announcement": {"name": "app", "rules": [{"proto": "tcp", "port": 8080}]}}', env=CHECK_ENV)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('role firewall: Linux only; announcement app skipped on FreeBSD', r.stdout)
+        self.assertEqual(recap(r.stdout)['web-01']['changed'], 0)
+
     def test_unknown_key(self):
         r = self.firewall('firewall_rules:\n  - proto: tcp\n    port: 80\n    source: [10.0.0.0/8]\n')
         self.assertRefused(r, 'firewall_rules.source. Supported parameters include', ok=0)
@@ -151,7 +167,7 @@ class Checks(unittest.TestCase):
             with self.subTest(name):
                 r = self.firewall('firewall_ssh_port: 22\n', files={'playbooks/firewall.yml': playbook})
                 self.assertRefused(r, f'firewall: {unseen} of web-01 set outside the inventory;'
-                                      ' set it in group_vars or host_vars', ok=1)
+                                      ' set it in group_vars or host_vars', ok=2)
         # the inventory, and extra variables: every play sees them
         for args in ((), ('-e', 'firewall_ssh_port=2222'), ('-e', '{"firewall_rules": [{"proto": "tcp", "port": 80}]}')):
             with self.subTest(args):
@@ -162,7 +178,7 @@ class Checks(unittest.TestCase):
     def test_no_ssh(self):
         for firewall_yml in ('firewall_ssh_sources: []\n', 'firewall_ssh_port: 0\n', 'firewall_ssh_port: 65536\n'):
             with self.subTest(firewall_yml):
-                self.assertRefused(self.firewall(firewall_yml), 'firewall: no SSH', ok=3)
+                self.assertRefused(self.firewall(firewall_yml), 'firewall: no SSH', ok=4)
 
     def test_invalid_rules(self):
         cases = {
@@ -191,10 +207,10 @@ class Checks(unittest.TestCase):
         for rule, message in cases.items():
             with self.subTest(rule):
                 r = self.firewall(f'firewall_rules:\n  - proto: tcp\n    port: 80\n    hosts: web-*\n  - proto: udp\n    {rule}\n')
-                self.assertRefused(r, f'firewall_rules[1]: {message}', ok=4)
+                self.assertRefused(r, f'firewall_rules[1]: {message}', ok=5)
         # the SSH sources are checked too
         self.assertRefused(self.firewall('firewall_ssh_sources: [10.0.0.256]\n'),
-                           'SSH: sources: 10.0.0.256 is no address or network', ok=4)
+                           'SSH: sources: 10.0.0.256 is no address or network', ok=5)
 
     def test_valid_sources(self):
         # IPv6 in its forms; the run goes on to the host (no interpreter there)
@@ -211,7 +227,7 @@ class Checks(unittest.TestCase):
         self.assertNotIn('firewall_rules[0]', r.stdout)
         failed_at = r.stdout[:r.stdout.index('fatal: [web-01]')].rsplit('TASK [', 1)[1]
         self.assertTrue(failed_at.startswith('ofzhur.ansible.firewall : Look at the host]'), failed_at)
-        self.assertEqual(recap(r.stdout)['web-01']['ok'], 5)
+        self.assertEqual(recap(r.stdout)['web-01']['ok'], 6)
 
     def announce(self, i, announcement):
         return i.run('ansible-playbook', 'playbooks/announce.yml', '--check', '-e', 'ansible_become=false',

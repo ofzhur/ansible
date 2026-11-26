@@ -28,7 +28,8 @@ Ansible does not merge lists: `users` of a more specific group replaces
 |---|---|---|
 | `users` | `[]` | Users, below. |
 | `users_groups` | `[]` | OS groups: `name` (required), `gid`, `system`, `state`, `hosts`. |
-| `users_shell` | `/bin/bash` | Shell of a user without `shell`. |
+| `users_shell` | `/bin/bash`; on FreeBSD `/usr/local/bin/bash` | Shell of a user without `shell`. |
+| `users_sudoers_dir` | `/etc/sudoers.d`; on FreeBSD `/usr/local/etc/sudoers.d` | Where [sudo](#sudo) reads its drop-ins. |
 | `users_protected` | `root` and `ump_admin`, when set | See [Safety](#safety). |
 
 A user:
@@ -104,8 +105,9 @@ not touched.
 
 ## Sudo
 
-`sudo: true` writes `/etc/sudoers.d/NAME`, checked with `visudo -cf`
-before it is put in place:
+`sudo: true` writes `/etc/sudoers.d/NAME` (`users_sudoers_dir`; on
+FreeBSD the package's `/usr/local/etc/sudoers.d`), checked with
+`visudo -cf` before it is put in place:
 
 ```
 NAME ALL=(ALL:ALL) NOPASSWD: ALL
@@ -135,5 +137,6 @@ remove: a group may be the primary group of a user removed before it.
 A second run changes nothing. In check mode a user not created yet has
 no home; its keys are skipped.
 
-Platforms: Ubuntu, Debian, Arch Linux; tested on Ubuntu 24.04 and
-Debian 13. Modules: `ansible.builtin` only.
+Platforms: Ubuntu, Debian, Arch Linux, and FreeBSD with the packages
+`sudo` and `bash` (ump installs both); tested on Ubuntu 24.04,
+Debian 13 and FreeBSD 15.1. Modules: `ansible.builtin` only.
