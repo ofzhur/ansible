@@ -1,0 +1,27 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# No BMC wanted: one the role runs is stopped and its unit removed.
+
+- name: Look for the BMC
+  ansible.builtin.stat:
+    path: /etc/systemd/system/ofzhur-bmc.service
+  register: __hypervisor_bmc_unit
+
+- name: Stop the BMC
+  ansible.builtin.systemd_service:
+    name: ofzhur-bmc.service
+    enabled: false
+    state: stopped
+  when: __hypervisor_bmc_unit.stat.exists
+
+- name: Remove the unit of the BMC
+  ansible.builtin.file:
+    path: /etc/systemd/system/ofzhur-bmc.service
+    state: absent
+  when: __hypervisor_bmc_unit.stat.exists
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: __hypervisor_bmc_unit.stat.exists

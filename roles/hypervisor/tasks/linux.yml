@@ -1,0 +1,278 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# A KVM host; main.yml includes this file. meta/argument_specs.yml has been
+# checked before the first task.
+
+# The machines as the tasks use them: what is not set derives from the name,
+# the same on every run and on every host. A wrong one fails the run before
+# any change.
+- name: Read the machines
+  ansible.builtin.set_fact:
+    __hypervisor_read: >-
+      {%- set ns = namespace(present=[], absent=[], errors=[], macs=[]) -%}
+      {%- for m in hypervisor_machines -%}
+      {%-   set e = namespace(l=[], disks=[], nics=[]) -%}
+      {%-   if m.name is not match(__hypervisor_re_name) -%}
+      {%-     set e.l = e.l + ['name: a DNS label, lower-case letters, digits and -'] -%}
+      {%-   endif -%}
+      {%-   if m.state | default('present') == 'absent' -%}
+      {%-     set ns.absent = ns.absent + [m.name] -%}
+      {%-   else -%}
+      {%-     if m.vcpus | default(0) | int < 1 -%}{%- set e.l = e.l + ['vcpus: 1 or more'] -%}{%- endif -%}
+      {%-     if m.memory | default(0) | int < 256 -%}{%- set e.l = e.l + ['memory: MiB, 256 or more'] -%}{%- endif -%}
+      {%-     if not 1 <= m.disks | default([]) | length <= 6 -%}{%- set e.l = e.l + ['disks: 1 to 6'] -%}{%- endif -%}
+      {%-     if not m.nics | default([]) -%}{%- set e.l = e.l + ['nics: 1 or more'] -%}{%- endif -%}
+      {%-     for d in m.disks | default([]) -%}
+      {%-       set id = (m.name ~ '/disk/' ~ loop.index0) | hash('md5') -%}
+      {%-       if d.size | int < 1 -%}{%- set e.l = e.l + ['disks: size: GiB, 1 or more'] -%}{%- endif -%}
+      {%-       set e.disks = e.disks + [{'size': d.size | int, 'dev': 'sd' ~ 'abcdef'[loop.index0 % 6],
+                                          'path': hypervisor_storage ~ '/' ~ m.name ~ '-' ~ loop.index0 ~ '.qcow2',
+                                          'serial': id[:16] | upper, 'wwn': '5525400' ~ id[16:25]}] -%}
+      {%-     endfor -%}
+      {%-     for n in m.nics | default([]) -%}
+      {%-       set id = (m.name ~ '/nic/' ~ loop.index0) | hash('md5') -%}
+      {%-       set mac = (n.mac | default('52:54:00:' ~ id[0:2] ~ ':' ~ id[2:4] ~ ':' ~ id[4:6], true)) | lower -%}
+      {%-       if mac is not match(__hypervisor_re_mac) -%}{%- set e.l = e.l + ['nics: mac: ' ~ mac ~ ' is no unicast MAC'] -%}{%- endif -%}
+      {%-       if mac in ns.macs -%}{%- set e.l = e.l + ['nics: mac: ' ~ mac ~ ' is another interface\'s'] -%}{%- endif -%}
+      {%-       if n.bridge is not match(__hypervisor_re_interface) -%}{%- set e.l = e.l + ['nics: bridge: 1-15 letters, digits, _ . -'] -%}{%- endif -%}
+      {%-       set ns.macs = ns.macs + [mac] -%}
+      {%-       set e.nics = e.nics + [{'mac': mac, 'bridge': n.bridge, 'model': n.model | default('virtio', true)}] -%}
+      {%-     endfor -%}
+      {%-     set ns.present = ns.present + [{'name': m.name, 'uuid': ('ofzhur.ansible.hypervisor/' ~ m.name) | to_uuid,
+                'serial': m.name | hash('md5') | upper | truncate(12, true, ''), 'vcpus': m.vcpus | default(0) | int,
+                'memory': m.memory | default(0) | int, 'autostart': m.autostart | default(true) | bool,
+                'disks': e.disks, 'nics': e.nics}] -%}
+      {%-   endif -%}
+      {%-   set ns.errors = ns.errors + e.l | map('regex_replace', '^', 'machine ' ~ m.name ~ ': ') | list -%}
+      {%- endfor -%}
+      {%- set names = hypervisor_machines | map(attribute='name') | list -%}
+      {%- for name in names | unique if names | select('equalto', name) | length > 1 -%}
+      {%-   set ns.errors = ns.errors + ['machine ' ~ name ~ ': twice'] -%}
+      {%- endfor -%}
+      {%- if hypervisor_storage is not match('^/[A-Za-z0-9_./-]+$') -%}
+      {%-   set ns.errors = ns.errors + ['hypervisor_storage: an absolute path of letters, digits, _ . / -'] -%}
+      {%- endif -%}
+      {{ {'present': ns.present, 'absent': ns.absent, 'errors': ns.errors} }}
+
+- name: Refuse invalid machines
+  ansible.builtin.assert:
+    that: __hypervisor_read.errors == []
+    fail_msg: "hypervisor: {{ inventory_hostname }}: {{ __hypervisor_read.errors | join('; ') }}"
+    quiet: true
+
+- name: Refuse a BMC without a password
+  ansible.builtin.assert:
+    that:
+      - hypervisor_bmc_password | default('', true) | length >= 8
+      - hypervisor_bmc_password | default('', true) | b64encode | b64decode(encoding='latin-1') | length <= 72
+      - hypervisor_bmc_password | default('', true) is not search('[\x00-\x1f]')
+      - hypervisor_bmc_user is match('^[A-Za-z0-9_.-]+$')
+      - 1 <= hypervisor_bmc_port <= 65535
+    fail_msg: >-
+      hypervisor: {{ inventory_hostname }}: the BMC needs hypervisor_bmc_password (8 to 72 bytes, no control characters),
+      hypervisor_bmc_user (letters, digits, _ . -) and hypervisor_bmc_port (1 to 65535); or hypervisor_bmc: false
+    quiet: true
+  when: hypervisor_bmc
+
+# What the machines need of the host, and the machines libvirt has:
+# "machine NAME CHECKSUM", the checksum of the definition the role gave it
+# (its metadata, which sushy-emulator keeps when it changes the boot
+# device), "-" for one that is not the role's.
+- name: Look at the host
+  ansible.builtin.shell: |
+    echo "arch $(uname -m)"
+    command -v apt-get >/dev/null && echo apt
+    test -c /dev/kvm && echo kvm
+    awk '/^MemTotal:/ {print "memory", int($2 / 1024)}' /proc/meminfo
+    for b in /sys/class/net/*/bridge; do test -d "$b" && basename "$(dirname "$b")" | sed 's/^/bridge /'; done
+    ip -o -4 route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1 | while read -r i; do
+      ip -o -4 address show dev "$i" scope global | awk 'NR == 1 {print "address", $4}'
+    done
+    ip -o -4 address show 2>/dev/null | awk '{sub("/.*", "", $4); print "has", $4}'
+    export LC_ALL=C
+    if command -v virsh >/dev/null && names=$(virsh -c qemu:///system list --all --name); then
+      echo libvirt
+      for n in $names; do
+        c=$(virsh -c qemu:///system dumpxml --inactive "$n" | sed -n "s/.*<[a-z0-9]*:machine [^>]*checksum=[\"']\([0-9a-f]*\)[\"'].*/\1/p")
+        a=$(virsh -c qemu:///system dominfo "$n" | sed -n 's/^Autostart: *//p')
+        echo "machine $n ${c:--} $a"
+      done
+    fi
+    true
+  check_mode: false
+  changed_when: false
+  register: __hypervisor_probe
+
+- name: Read the host
+  ansible.builtin.set_fact:
+    __hypervisor_host: >-
+      {%- set lines = __hypervisor_probe.stdout_lines -%}
+      {%- set ns = namespace(machines={}) -%}
+      {%- for l in lines | select('match', '^machine ') -%}
+      {%-   set f = l.split(' ') -%}
+      {%-   set ns.machines = ns.machines | combine({f[1]: {'checksum': f[2], 'autostart': f[3] == 'enable'}}) -%}
+      {%- endfor -%}
+      {{ {'arch': (lines | select('match', '^arch ') | first)[5:], 'apt': 'apt' in lines, 'kvm': 'kvm' in lines,
+          'memory': (lines | select('match', '^memory ') | first)[7:] | int,
+          'bridges': lines | select('match', '^bridge ') | map('regex_replace', '^bridge ', '') | list,
+          'address': (lines | select('match', '^address ') | first | default('address '))[8:],
+          'addresses': lines | select('match', '^has ') | map('regex_replace', '^has ', '') | list,
+          'libvirt': 'libvirt' in lines, 'machines': ns.machines} }}
+
+- name: Read the address of the BMC
+  ansible.builtin.set_fact:
+    __hypervisor_bmc: >-
+      {{ {'address': hypervisor_bmc_address | default(__hypervisor_host.address.split('/')[0], true),
+          'sources': hypervisor_bmc_sources | default([__hypervisor_host.address] if __hypervisor_host.address else [], true)} }}
+
+- name: Refuse machines this host cannot run
+  ansible.builtin.assert:
+    that: __hypervisor_errors == []
+    fail_msg: "hypervisor: {{ inventory_hostname }}: {{ __hypervisor_errors | join('; ') }}"
+    quiet: true
+  vars:
+    __hypervisor_no_bridge: "{{ __hypervisor_read.present | map(attribute='nics') | flatten | map(attribute='bridge') | unique
+                                | difference(__hypervisor_host.bridges) | sort }}"
+    __hypervisor_foreign: "{{ __hypervisor_host.machines | dict2items | selectattr('value.checksum', 'equalto', '-')
+                              | map(attribute='key') | intersect(hypervisor_machines | map(attribute='name')) | sort }}"
+    __hypervisor_memory: "{{ __hypervisor_read.present | map(attribute='memory') | sum }}"
+    __hypervisor_errors: >-
+      {{ ([] if __hypervisor_host.apt else ['no apt: the role is for Ubuntu and Debian'])
+         + ([] if hypervisor_emulation or __hypervisor_host.arch == 'x86_64'
+            else ['the machines are x86_64, the host is ' ~ __hypervisor_host.arch])
+         + ([] if hypervisor_emulation or __hypervisor_host.kvm
+            else ['no /dev/kvm: turn on virtualization (VT-x, AMD-V) in its firmware'])
+         + ([] if __hypervisor_no_bridge == [] else ['no bridge ' ~ __hypervisor_no_bridge | join(', ')])
+         + ([] if __hypervisor_foreign == []
+            else ['machines in libvirt the role did not define: ' ~ __hypervisor_foreign | join(', ')])
+         + ([] if __hypervisor_memory | int <= __hypervisor_host.memory
+            else ['the machines have ' ~ __hypervisor_memory ~ ' MiB, the host ' ~ __hypervisor_host.memory])
+         + ([] if not hypervisor_bmc or __hypervisor_bmc.address in __hypervisor_host.addresses
+            else ['hypervisor_bmc_address: ' ~ (__hypervisor_bmc.address or 'no default route, set it') ~ ' is no address of the host']) }}
+
+# --- the host --------------------------------------------------------------
+
+- name: Install QEMU and libvirt
+  ansible.builtin.apt:
+    name: "{{ __hypervisor_packages + (__hypervisor_bmc_packages if hypervisor_bmc else []) }}"
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 86400
+
+- name: Start libvirt
+  ansible.builtin.systemd_service:
+    name: libvirtd.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode or __hypervisor_host.libvirt
+
+- name: Create the directory of the disks
+  ansible.builtin.file:
+    path: "{{ hypervisor_storage }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0711"
+
+# The BMC puts the images it inserts there.
+- name: Create the storage pool
+  ansible.builtin.shell: |
+    set -eu
+    export LC_ALL=C
+    v() { virsh -q -c qemu:///system "$@"; }
+    if ! v pool-info default >/dev/null 2>&1; then
+      v pool-define-as default dir --target "$STORAGE" >/dev/null
+      echo changed
+    fi
+    v pool-info default | grep -q '^State: *running' || { v pool-start default >/dev/null; echo changed; }
+    v pool-info default | grep -q '^Autostart: *yes' || { v pool-autostart default >/dev/null; echo changed; }
+  environment:
+    STORAGE: "{{ hypervisor_storage }}"
+  register: __hypervisor_pool
+  changed_when: "'changed' in __hypervisor_pool.stdout"
+
+# --- the machines ----------------------------------------------------------
+
+- name: Create the disks
+  ansible.builtin.command:
+    argv: [qemu-img, create, -q, -f, qcow2, "{{ item.path }}", "{{ item.size }}G"]
+    creates: "{{ item.path }}"
+  loop: "{{ __hypervisor_read.present | map(attribute='disks') | flatten }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+# The owner is libvirt's to change, while the machine runs.
+- name: Keep the disks from other users
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    mode: "0600"
+  loop: "{{ __hypervisor_read.present | map(attribute='disks') | flatten }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: not ansible_check_mode
+
+# A machine whose definition is the one the role gave it last stays as it
+# is, with the boot device and the media its BMC set since. A new one holds
+# from the next power cycle.
+- name: Define the machines
+  ansible.builtin.command:
+    argv: [virsh, -q, -c, 'qemu:///system', define, /dev/stdin]
+    stdin: "{{ __hypervisor_xml | replace('@CHECKSUM@', __hypervisor_xml | hash('sha256')) }}"
+  loop: "{{ __hypervisor_read.present }}"
+  loop_control:
+    label: "{{ item.name }}"
+  vars:
+    __hypervisor_xml: "{{ lookup('ansible.builtin.template', 'machine.xml.j2') }}"
+  when: __hypervisor_host.machines[item.name].checksum | default('') != __hypervisor_xml | hash('sha256')
+  changed_when: true
+
+- name: Start the machines with the host, or not
+  ansible.builtin.command:
+    argv: "{{ ['virsh', '-q', '-c', 'qemu:///system', 'autostart', item.name] + ([] if item.autostart else ['--disable']) }}"
+  loop: "{{ __hypervisor_read.present }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.autostart != __hypervisor_host.machines[item.name].autostart | default(false)
+  changed_when: true
+
+# Off, and its definition and firmware variables gone; its disks stay.
+- name: Remove the machines that are absent
+  ansible.builtin.shell: |
+    set -eu
+    export LC_ALL=C
+    if [ "$(virsh -c qemu:///system domstate "$NAME" | head -n 1)" != 'shut off' ]; then
+      virsh -q -c qemu:///system destroy "$NAME"
+    fi
+    virsh -q -c qemu:///system undefine "$NAME" --nvram
+  environment:
+    NAME: "{{ item }}"
+  loop: "{{ __hypervisor_read.absent | intersect(__hypervisor_host.machines | list) }}"
+  changed_when: true
+
+# --- the BMC ---------------------------------------------------------------
+
+- name: The BMC
+  ansible.builtin.include_tasks:
+    file: "{{ 'bmc' if hypervisor_bmc else 'no-bmc' }}.yml"
+
+- name: Announce the BMC to the firewall
+  ansible.builtin.include_role:
+    name: ofzhur.ansible.firewall
+    tasks_from: announce
+  vars:
+    firewall_announce:
+      name: hypervisor
+      rules: "{{ [{'proto': 'tcp', 'port': hypervisor_bmc_port, 'sources': __hypervisor_bmc.sources, 'comment': 'redfish'}]
+                 if hypervisor_bmc and hypervisor_firewall else [] }}"
+
+# What a provisioner needs of each machine.
+- name: The machines
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.name }}: mac {{ item.nics | map(attribute='mac') | join(', ') }}{{
+         ', bmc https://' ~ __hypervisor_bmc.address ~ ':' ~ hypervisor_bmc_port ~ '/redfish/v1/Systems/' ~ item.uuid
+         if hypervisor_bmc else '' }}
+  loop: "{{ __hypervisor_read.present }}"
+  loop_control:
+    label: "{{ item.name }}"

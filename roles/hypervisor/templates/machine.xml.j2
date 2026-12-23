@@ -1,0 +1,81 @@
+<domain type='{{ 'qemu' if hypervisor_emulation else 'kvm' }}'>
+  <name>{{ item.name }}</name>
+  <uuid>{{ item.uuid }}</uuid>
+  <description>Managed by Ansible: ofzhur.ansible.hypervisor</description>
+  <metadata>
+    <ofzhur:machine xmlns:ofzhur='https://github.com/ofzhur/ansible' checksum='@CHECKSUM@'/>
+  </metadata>
+  <memory unit='MiB'>{{ item.memory }}</memory>
+  <vcpu>{{ item.vcpus }}</vcpu>
+  <sysinfo type='smbios'>
+    <system>
+      <entry name='manufacturer'>ofzhur</entry>
+      <entry name='product'>Virtual Bare Metal</entry>
+      <entry name='serial'>{{ item.serial }}</entry>
+    </system>
+  </sysinfo>
+  {# After a network boot that ends in the disk, the firmware would ask for
+     DHCPv6 first, for minutes; the first entry is newer OVMFs'. #}
+  <sysinfo type='fwcfg'>
+    <entry name='opt/org.tianocore/IPv6Support'>n</entry>
+    <entry name='opt/org.tianocore/IPv6PXESupport'>n</entry>
+  </sysinfo>
+  <os firmware='efi'>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <firmware>
+      <feature enabled='no' name='secure-boot'/>
+      <feature enabled='no' name='enrolled-keys'/>
+    </firmware>
+    <smbios mode='sysinfo'/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+  </features>
+  <cpu mode='{{ 'maximum' if hypervisor_emulation else 'host-passthrough' }}'>
+    <topology sockets='1' cores='{{ item.vcpus }}' threads='1'/>
+  </cpu>
+  <clock offset='utc'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>restart</on_crash>
+  <devices>
+    <controller type='scsi' index='0' model='virtio-scsi'/>
+{% for d in item.disks %}
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' cache='none' discard='unmap'/>
+      <source file='{{ d.path }}'/>
+      <target dev='{{ d.dev }}' bus='scsi'/>
+      <serial>{{ d.serial }}</serial>
+      <wwn>{{ d.wwn }}</wwn>
+      <boot order='{{ item.nics | length + loop.index }}'/>
+    </disk>
+{% endfor %}
+{% for n in item.nics %}
+    <interface type='bridge'>
+      <mac address='{{ n.mac }}'/>
+      <source bridge='{{ n.bridge }}'/>
+      <model type='{{ n.model }}'/>
+      <boot order='{{ loop.index }}'/>
+      {# The firmware's own PXE, as on a real machine, not QEMU's iPXE. #}
+      <rom enabled='no'/>
+    </interface>
+{% endfor %}
+    <serial type='pty'>
+      <log file='/var/log/libvirt/qemu/{{ item.name }}-console.log' append='on'/>
+      <target port='0'/>
+    </serial>
+    <console type='pty'>
+      <target type='serial' port='0'/>
+    </console>
+    <graphics type='vnc' autoport='yes' listen='127.0.0.1'/>
+    <video>
+      <model type='vga'/>
+    </video>
+    <input type='tablet' bus='usb'/>
+    <rng model='virtio'>
+      <backend model='random'>/dev/urandom</backend>
+    </rng>
+    <memballoon model='none'/>
+  </devices>
+</domain>

@@ -1,0 +1,115 @@
+# ofzhur.ansible.hypervisor
+
+A KVM host whose virtual machines behave like bare metal: each has a fixed
+identity, UEFI that boots from the network and then from its disk, and a
+Redfish BMC for its power, boot device and media. The role installs no
+operating system on them: that is
+[ump](https://github.com/ofzhur/ump)'s, as on any server.
+
+```yaml
+# playbooks/20-hypervisor.yml
+- name: Hypervisors
+  hosts: hypervisors
+  become: true
+  roles:
+    - ofzhur.ansible.hypervisor
+```
+
+```yaml
+# inventory/host_vars/hv-01.yml
+hypervisor_bmc_password: "{{ vault_bmc_password }}"
+hypervisor_machines:
+  - name: node-01
+    vcpus: 2
+    memory: 4096                 # MiB
+    disks: [{size: 40}]          # GiB
+    nics: [{bridge: br0}]
+```
+
+The run ends with what a provisioner needs of each machine: its MACs and
+the URL of its system at the BMC.
+
+## Machines
+
+| Key | Default | |
+|---|---|---|
+| `name` | required | A DNS label. |
+| `vcpus`, `memory` | required | Cores, MiB. The host's CPU is passed through, nested virtualization included. |
+| `disks` | required | 1 to 6, each `{size: GiB}`: qcow2 files `NAME-N.qcow2`, SCSI disks with a serial number and a WWN. |
+| `nics` | required | Each `bridge`, `mac` (derived when not set), `model`: `virtio` (default) or `e1000e`. |
+| `autostart` | `true` | On with the host, as a server set to power on after a power loss. |
+| `state` | `present` | `absent`: turned off, its definition removed. Its disks stay. |
+
+- The UUID, MACs, serial numbers and WWNs derive from the name: the same
+  after a removal, a reinstallation of the host, or on another host. So a
+  name is unique among the hypervisors of a network.
+- UEFI without Secure Boot, which neither iPXE nor ump's rescue system
+  boots with. It boots from the network cards in order, by the firmware's
+  own PXE, IPv4 alone, then from the disks.
+- An iPXE script that leaves a machine to its disk ends in `exit 1`: after
+  a boot entry that succeeds (`exit`) this firmware stops in its menu.
+- The serial console is `virsh console NAME`, its log
+  `/var/log/libvirt/qemu/NAME-console.log`; the screen is VNC on the
+  host's loopback (`virsh vncdisplay NAME`).
+
+## What a run changes
+
+- Power is the BMC's: a run never starts, stops or restarts a machine, but
+  for one with `state: absent`. New ones are off.
+- A changed definition holds from the machine's next power cycle (off and
+  on; a reboot from inside is none). It replaces the boot device and the
+  media set through the BMC; without a change they stay.
+- A disk is created once and never changed or removed; its `size` counts
+  then alone.
+- A machine taken out of the list stays, out of the BMC's reach.
+
+## The host
+
+Ubuntu or Debian on x86_64, with virtualization on in its firmware. The
+bridges are the host's: the role makes none, since one on the host's only
+card moves its address, and a mistake there ends the connection.
+
+The run fails before any change when there is no `/dev/kvm`, a bridge is
+missing, the machines have more memory than the host, or libvirt has a
+machine of that name the role did not define.
+
+## The BMC
+
+sushy-emulator, of OpenStack's
+[sushy-tools](https://docs.openstack.org/sushy-tools/latest/), as the
+service `ofzhur-bmc`: one address for the host, a system per machine,
+`https://ADDRESS:8000/redfish/v1/Systems/UUID`.
+
+| Variable | Default | |
+|---|---|---|
+| `hypervisor_bmc` | `true` | `false` stops it and removes its unit. |
+| `hypervisor_bmc_password` | required | 8 to 72 bytes. A bcrypt hash on the host, never logged. |
+| `hypervisor_bmc_user` | `admin` | |
+| `hypervisor_bmc_address` | the default route's | An IPv4 address of the host. |
+| `hypervisor_bmc_port` | `8000` | |
+| `hypervisor_bmc_sources` | the default route's network | Let in by [ofzhur.ansible.firewall](../firewall/README.md), announced as `hypervisor`; `hypervisor_firewall: false` announces nothing. |
+
+- It is in no distribution: pinned releases from PyPI
+  (`files/requirements.txt`) in `/opt/ofzhur-bmc`, with the
+  distribution's libvirt binding.
+- The certificate is self-signed, `/etc/ofzhur/bmc/ADDRESS.crt`, for 10
+  years.
+- It sees the machines of `hypervisor_machines` alone. Its user is in the
+  group `libvirt`, though, which is as good as root on the host, and its
+  server is Flask's: for a management network, not for the internet.
+- A boot device set through it stays until set again: there is no
+  `Once`. `Pxe` is the network, then the disks, as the role has it; `Hdd`
+  is the disks alone.
+- Virtual media are images it downloads from a URL into the libvirt pool
+  `default`.
+
+## Other variables
+
+| Variable | Default | |
+|---|---|---|
+| `hypervisor_storage` | `/var/lib/libvirt/images` | The directory of the disks, and of the pool `default` where there is none. |
+| `hypervisor_emulation` | `false` | Without KVM, in software, on any architecture: for tests. |
+
+A second run changes nothing. Tested on Ubuntu 24.04, 26.04 and Debian 13
+in containers, without KVM. On a host of another system (FreeBSD) the role
+changes nothing and says so in one line. Modules: `ansible.builtin` only.

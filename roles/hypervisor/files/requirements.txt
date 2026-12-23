@@ -1,0 +1,20 @@
+# sushy-tools and everything it needs, pinned (ofzhur.ansible.hypervisor).
+sushy-tools==2.2.0
+bcrypt==5.1.0
+blinker==1.9.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+Flask==3.1.3
+idna==3.22
+itsdangerous==2.2.0
+Jinja2==3.1.6
+legacy-cgi==2.6.4; python_version >= "3.13"
+MarkupSafe==3.0.4
+pbr==7.1.3
+requests==2.34.2
+setuptools==84.2.1
+tenacity==9.2.1
+urllib3==2.8.1
+WebOb==1.8.11
+Werkzeug==3.1.9

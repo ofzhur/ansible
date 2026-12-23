@@ -1,0 +1,105 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# sushy-emulator (OpenStack's sushy-tools) in a virtual environment, as a
+# service of its own user.
+
+# In the group libvirt for polkit too (Debian), which asks the user database,
+# not the process.
+- name: Create the user of the BMC
+  ansible.builtin.user:
+    name: ofzhur-bmc
+    system: true
+    groups: [libvirt]
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+- name: Create the directory of the BMC
+  ansible.builtin.file:
+    path: "{{ __hypervisor_bmc_etc }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the releases of sushy-tools and what it needs
+  ansible.builtin.copy:
+    src: requirements.txt
+    dest: "{{ __hypervisor_bmc_etc }}/requirements.txt"
+    owner: root
+    group: root
+    mode: "0644"
+
+# The system's packages are seen: libvirt's binding, which has to match its
+# library. The stamp is written last: an installation cut short is done
+# again.
+- name: Install sushy-tools
+  ansible.builtin.shell: |
+    set -eu
+    cmp -s "$ETC/requirements.txt" "$VENV/requirements.txt" && exit 0
+    python3 -m venv --system-site-packages "$VENV"
+    "$VENV/bin/pip" install -q --disable-pip-version-check --no-input -r "$ETC/requirements.txt"
+    cp "$ETC/requirements.txt" "$VENV/requirements.txt"
+    echo changed
+  environment:
+    ETC: "{{ __hypervisor_bmc_etc }}"
+    VENV: "{{ __hypervisor_bmc_venv }}"
+  register: __hypervisor_bmc_install
+  changed_when: "'changed' in __hypervisor_bmc_install.stdout"
+
+# Self-signed, as a BMC's is; one per address.
+- name: Create the certificate
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+      -subj "/CN=$ADDRESS" -addext "subjectAltName=IP:$ADDRESS" -keyout "$FILE.key" -out "$FILE.new" 2>/dev/null
+    chgrp ofzhur-bmc "$FILE.key"
+    chmod 0640 "$FILE.key"
+    chmod 0644 "$FILE.new"
+    mv "$FILE.new" "$FILE.crt"
+  args:
+    creates: "{{ __hypervisor_bmc_etc }}/{{ __hypervisor_bmc.address }}.crt"
+  environment:
+    ADDRESS: "{{ __hypervisor_bmc.address }}"
+    FILE: "{{ __hypervisor_bmc_etc }}/{{ __hypervisor_bmc.address }}"
+
+# The password reaches the host on stdin alone; the file is read at every
+# request.
+- name: Write the password of the BMC
+  ansible.builtin.command:
+    argv: ["{{ __hypervisor_bmc_venv }}/bin/python", -c, "{{ lookup('ansible.builtin.file', 'htpasswd.py') }}",
+           "{{ __hypervisor_bmc_etc }}/htpasswd", "{{ hypervisor_bmc_user }}", ofzhur-bmc]
+    stdin: "{{ hypervisor_bmc_password }}"
+    stdin_add_newline: false
+  no_log: true
+  register: __hypervisor_bmc_password
+  changed_when: "'changed' in __hypervisor_bmc_password.stdout"
+
+- name: Write the settings of the BMC
+  ansible.builtin.template:
+    src: bmc.conf.j2
+    dest: "{{ __hypervisor_bmc_etc }}/bmc.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  register: __hypervisor_bmc_conf
+
+- name: Write the unit of the BMC
+  ansible.builtin.template:
+    src: ofzhur-bmc.service.j2
+    dest: /etc/systemd/system/ofzhur-bmc.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: __hypervisor_bmc_unit
+
+- name: Start the BMC
+  ansible.builtin.systemd_service:
+    name: ofzhur-bmc.service
+    daemon_reload: "{{ __hypervisor_bmc_unit is changed }}"
+    enabled: true
+    state: "{{ 'restarted' if __hypervisor_bmc_conf is changed or __hypervisor_bmc_unit is changed
+               or __hypervisor_bmc_install is changed else 'started' }}"
+  when: not ansible_check_mode or __hypervisor_bmc_unit is not changed

@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# The role is for Linux: KVM. A host of another system (FreeBSD) is left as
+# it is, with one line (other.yml), so that a play over a mixed fleet goes
+# on. Facts not gathered: Linux is assumed.
+- name: The hypervisor
+  ansible.builtin.include_tasks:
+    file: "{{ 'linux' if ansible_facts.system | default('Linux', true) == 'Linux' else 'other' }}.yml"

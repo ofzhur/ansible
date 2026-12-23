@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+galaxy_info:
+  author: Oleg Zhurko
+  description: A KVM host whose virtual machines behave like bare metal, with a Redfish BMC (sushy-emulator).
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions: [all]
+    - name: Debian
+      versions: [all]
+
+dependencies: []

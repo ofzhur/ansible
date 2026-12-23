@@ -1,0 +1,97 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+argument_specs:
+  main:
+    short_description: A KVM host whose virtual machines behave like bare metal, with a Redfish BMC
+    description:
+      - Installs QEMU, OVMF and libvirt, and defines the machines of O(hypervisor_machines), each with a fixed UUID, MACs, disk serial numbers and WWNs, UEFI without Secure Boot, booting from the network first, then from its disk.
+      - Runs sushy-emulator as their BMC, Redfish over HTTPS with a password, for power, boot device and virtual media.
+      - The role installs no operating system and never starts, stops or restarts a machine, but for one with C(state=absent); a changed definition holds from the machine's next power cycle.
+    author: Oleg Zhurko (@ofzhur)
+    options:
+      hypervisor_machines:
+        description:
+          - The machines of the host.
+          - One taken out of the list stays as it is, but the BMC no longer controls it; C(state=absent) removes it.
+        type: list
+        elements: dict
+        default: []
+        options:
+          name:
+            description: The machine, a DNS label. Its UUID, MACs and serial numbers derive from it, so it is unique among all hypervisors of a network.
+            type: str
+            required: true
+          vcpus:
+            description: Its cores; required unless absent.
+            type: int
+          memory:
+            description: Its memory in MiB; required unless absent. The machines of a host never get more than it has.
+            type: int
+          disks:
+            description: Its disks, the first to boot from; required unless absent.
+            type: list
+            elements: dict
+            options:
+              size:
+                description: The size in GiB, when the disk is created. An existing disk is never changed.
+                type: int
+                required: true
+          nics:
+            description: Its network interfaces, to boot from in this order; required unless absent.
+            type: list
+            elements: dict
+            options:
+              bridge:
+                description: The Linux bridge of the host it is on, which has to exist.
+                type: str
+                required: true
+              mac:
+                description: Its MAC. Not set, derived from the machine's name and the interface's place.
+                type: str
+              model:
+                description: C(virtio), or C(e1000e) for an Intel card.
+                type: str
+                choices: [virtio, e1000e]
+          autostart:
+            description: Started with the host, as a server set to power on after a power loss. Default C(true).
+            type: bool
+          state:
+            description: C(absent) turns the machine off and removes its definition; its disks stay.
+            type: str
+            choices: [present, absent]
+      hypervisor_storage:
+        description: The directory of the disks, and the target of the libvirt pool C(default) where there is none, which takes the images the BMC inserts.
+        type: path
+        default: /var/lib/libvirt/images
+      hypervisor_emulation:
+        description: Run the machines without KVM, in software; for tests.
+        type: bool
+        default: false
+      hypervisor_bmc:
+        description: Run the BMC. C(false) stops one the role runs.
+        type: bool
+        default: true
+      hypervisor_bmc_address:
+        description: The IPv4 address the BMC listens on. Not set, the host's address on its default route.
+        type: str
+      hypervisor_bmc_port:
+        description: The port the BMC listens on.
+        type: int
+        default: 8000
+      hypervisor_bmc_user:
+        description: The user of the BMC.
+        type: str
+        default: admin
+      hypervisor_bmc_password:
+        description: Its password, 8 to 72 bytes; required with the BMC. Never logged, kept as a bcrypt hash.
+        type: str
+        no_log: true
+      hypervisor_bmc_sources:
+        description: The addresses and networks the firewall lets in to the BMC. Not set, the network of the host's default route.
+        type: list
+        elements: str
+      hypervisor_firewall:
+        description: Announce the BMC to C(ofzhur.ansible.firewall).
+        type: bool
+        default: true

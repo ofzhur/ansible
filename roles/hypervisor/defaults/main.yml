@@ -1,0 +1,32 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# A KVM host whose virtual machines behave like bare metal, with a Redfish
+# BMC; see README.md and meta/argument_specs.yml.
+
+# The machines of the host:
+#   - name: node-01
+#     vcpus: 2
+#     memory: 4096                 # MiB
+#     disks: [{size: 40}]          # GiB
+#     nics: [{bridge: br0}]
+hypervisor_machines: []
+
+# Where the disks are, and the images the BMC inserts (the libvirt pool
+# default).
+hypervisor_storage: /var/lib/libvirt/images
+
+# Without KVM, in software: for tests, slow.
+hypervisor_emulation: false
+
+# The BMC of the machines: sushy-emulator, Redfish over HTTPS, one for the
+# host, a system per machine.
+hypervisor_bmc: true
+# hypervisor_bmc_address: 192.0.2.5     # default: the address of the default route
+hypervisor_bmc_port: 8000
+hypervisor_bmc_user: admin
+# hypervisor_bmc_password: "{{ vault }}"   # required with the BMC
+# hypervisor_bmc_sources: [192.0.2.0/24]   # default: the network of the default route
+
+# Let hypervisor_bmc_sources in to the BMC through ofzhur.ansible.firewall.
+hypervisor_firewall: true

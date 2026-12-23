@@ -1,0 +1,19 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# The role's own.
+
+__hypervisor_marker: '# Managed by Ansible: ofzhur.ansible.hypervisor. Changes here are overwritten.'
+
+__hypervisor_packages: [qemu-system-x86, qemu-utils, ovmf, libvirt-daemon-system, libvirt-daemon-driver-qemu, libvirt-clients]
+# The BMC's: sushy-tools is in no distribution, its libvirt binding is.
+__hypervisor_bmc_packages: [python3-venv, python3-libvirt, openssl]
+
+__hypervisor_bmc_etc: /etc/ofzhur/bmc
+__hypervisor_bmc_venv: /opt/ofzhur-bmc
+
+__hypervisor_re_name: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+__hypervisor_re_interface: '^[A-Za-z0-9_.-]{1,15}$'
+# Unicast.
+__hypervisor_re_mac: '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
+__hypervisor_re_ipv4: '^[0-9]{1,3}([.][0-9]{1,3}){3}$'
