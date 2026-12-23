@@ -1,105 +1,210 @@
 # Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
 # MIT License (see LICENSE)
 
-# sushy-emulator (OpenStack's sushy-tools) in a virtual environment, as a
-# service of its own user.
+# A BMC per machine: ofzhur-bmc@NAME is sushy-emulator (OpenStack's
+# sushy-tools), Redfish, and brings up the BMC's address; ofzhur-ipmi@NAME,
+# where wanted, VirtualBMC's IPMI server at the same address.
 
-# In the group libvirt for polkit too (Debian), which asks the user database,
-# not the process.
-- name: Create the user of the BMC
-  ansible.builtin.user:
-    name: ofzhur-bmc
-    system: true
-    groups: [libvirt]
-    create_home: false
-    home: /nonexistent
-    shell: /usr/sbin/nologin
-
-- name: Create the directory of the BMC
-  ansible.builtin.file:
-    path: "{{ __hypervisor_bmc_etc }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Write the releases of sushy-tools and what it needs
-  ansible.builtin.copy:
-    src: requirements.txt
-    dest: "{{ __hypervisor_bmc_etc }}/requirements.txt"
-    owner: root
-    group: root
-    mode: "0644"
-
-# The system's packages are seen: libvirt's binding, which has to match its
-# library. The stamp is written last: an installation cut short is done
-# again.
-- name: Install sushy-tools
-  ansible.builtin.shell: |
-    set -eu
-    cmp -s "$ETC/requirements.txt" "$VENV/requirements.txt" && exit 0
-    python3 -m venv --system-site-packages "$VENV"
-    "$VENV/bin/pip" install -q --disable-pip-version-check --no-input -r "$ETC/requirements.txt"
-    cp "$ETC/requirements.txt" "$VENV/requirements.txt"
-    echo changed
-  environment:
-    ETC: "{{ __hypervisor_bmc_etc }}"
-    VENV: "{{ __hypervisor_bmc_venv }}"
-  register: __hypervisor_bmc_install
-  changed_when: "'changed' in __hypervisor_bmc_install.stdout"
-
-# Self-signed, as a BMC's is; one per address.
-- name: Create the certificate
-  ansible.builtin.shell: |
-    set -eu
-    umask 077
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
-      -subj "/CN=$ADDRESS" -addext "subjectAltName=IP:$ADDRESS" -keyout "$FILE.key" -out "$FILE.new" 2>/dev/null
-    chgrp ofzhur-bmc "$FILE.key"
-    chmod 0640 "$FILE.key"
-    chmod 0644 "$FILE.new"
-    mv "$FILE.new" "$FILE.crt"
-  args:
-    creates: "{{ __hypervisor_bmc_etc }}/{{ __hypervisor_bmc.address }}.crt"
-  environment:
-    ADDRESS: "{{ __hypervisor_bmc.address }}"
-    FILE: "{{ __hypervisor_bmc_etc }}/{{ __hypervisor_bmc.address }}"
-
-# The password reaches the host on stdin alone; the file is read at every
-# request.
-- name: Write the password of the BMC
+# First, for one may leave its address to another.
+- name: Stop the BMCs that are gone
   ansible.builtin.command:
-    argv: ["{{ __hypervisor_bmc_venv }}/bin/python", -c, "{{ lookup('ansible.builtin.file', 'htpasswd.py') }}",
-           "{{ __hypervisor_bmc_etc }}/htpasswd", "{{ hypervisor_bmc_user }}", ofzhur-bmc]
-    stdin: "{{ hypervisor_bmc_password }}"
-    stdin_add_newline: false
-  no_log: true
-  register: __hypervisor_bmc_password
-  changed_when: "'changed' in __hypervisor_bmc_password.stdout"
+    argv: [systemctl, disable, --now, "ofzhur-ipmi@{{ item }}.service", "ofzhur-bmc@{{ item }}.service"]
+  loop: "{{ __hypervisor_bmcs_gone }}"
+  changed_when: true
+  vars: &gone
+    __hypervisor_bmcs_gone: "{{ __hypervisor_host.bmcs | difference(__hypervisor_bmcs | map(attribute='name')) }}"
 
-- name: Write the settings of the BMC
-  ansible.builtin.template:
-    src: bmc.conf.j2
-    dest: "{{ __hypervisor_bmc_etc }}/bmc.conf"
-    owner: root
-    group: root
-    mode: "0644"
-  register: __hypervisor_bmc_conf
+- name: Remove the settings of the BMCs that are gone
+  ansible.builtin.file:
+    path: "{{ item.0 }}/{{ item.1 }}"
+    state: absent
+  loop: "{{ ['/var/lib/ofzhur-bmc', __hypervisor_bmc_etc] | product(__hypervisor_bmcs_gone) | list }}"
+  vars: *gone
 
-- name: Write the unit of the BMC
-  ansible.builtin.template:
-    src: ofzhur-bmc.service.j2
-    dest: /etc/systemd/system/ofzhur-bmc.service
-    owner: root
-    group: root
-    mode: "0644"
-  register: __hypervisor_bmc_unit
+# With the settings it was started with, for they say which address goes.
+- name: Stop the BMCs whose address changes
+  ansible.builtin.command:
+    argv: [systemctl, stop, "ofzhur-ipmi@{{ item.name }}.service", "ofzhur-bmc@{{ item.name }}.service"]
+  loop: "{{ __hypervisor_bmcs }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - item.name in __hypervisor_host.bmcs
+    - item.name ~ ' ' ~ item.bmc.address not in __hypervisor_host.bmc_addresses
+  changed_when: true
 
-- name: Start the BMC
-  ansible.builtin.systemd_service:
-    name: ofzhur-bmc.service
-    daemon_reload: "{{ __hypervisor_bmc_unit is changed }}"
-    enabled: true
-    state: "{{ 'restarted' if __hypervisor_bmc_conf is changed or __hypervisor_bmc_unit is changed
-               or __hypervisor_bmc_install is changed else 'started' }}"
-  when: not ansible_check_mode or __hypervisor_bmc_unit is not changed
+- name: Set up the BMCs
+  when: __hypervisor_bmcs != []
+  block:
+    # In the group libvirt for polkit too (Debian), which asks the user
+    # database, not the process.
+    - name: Create the user of the BMCs
+      ansible.builtin.user:
+        name: ofzhur-bmc
+        system: true
+        groups: [libvirt]
+        create_home: false
+        home: /nonexistent
+        shell: /usr/sbin/nologin
+      when: not ansible_check_mode or __hypervisor_host.libvirt
+
+    - name: Create the directories of the BMCs
+      ansible.builtin.file:
+        path: "{{ __hypervisor_bmc_etc }}/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ [''] + __hypervisor_bmcs | map(attribute='name') | list }}"
+
+    - name: Write the programs of the BMCs
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ __hypervisor_bmc_etc }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [requirements.txt, ipmi.py]
+      register: __hypervisor_bmc_files
+
+    # The system's packages are seen: libvirt's binding, which has to match
+    # its library. The stamp is written last: an installation cut short is
+    # done again.
+    - name: Install sushy-tools and VirtualBMC
+      ansible.builtin.shell: |
+        set -eu
+        cmp -s "$ETC/requirements.txt" "$VENV/requirements.txt" && exit 0
+        python3 -m venv --system-site-packages "$VENV"
+        "$VENV/bin/pip" install -q --disable-pip-version-check --no-input -r "$ETC/requirements.txt"
+        cp "$ETC/requirements.txt" "$VENV/requirements.txt"
+        echo changed
+      environment:
+        ETC: "{{ __hypervisor_bmc_etc }}"
+        VENV: "{{ __hypervisor_bmc_venv }}"
+      register: __hypervisor_bmc_install
+      changed_when: "'changed' in __hypervisor_bmc_install.stdout | default('')"
+
+    # Self-signed, as a BMC's is; made again for another address.
+    - name: Create the certificates
+      ansible.builtin.shell: |
+        set -eu
+        cd "$DIR"
+        openssl x509 -in bmc.crt -noout -checkip "$ADDRESS" 2>/dev/null | grep -q 'does match' && exit 0
+        umask 077
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+          -subj "/CN=$NAME" -addext "subjectAltName=IP:$ADDRESS" -keyout bmc.key -out bmc.new 2>/dev/null
+        chgrp ofzhur-bmc bmc.key
+        chmod 0640 bmc.key
+        chmod 0644 bmc.new
+        mv bmc.new bmc.crt
+        echo changed
+      environment:
+        NAME: "{{ item.name }}"
+        ADDRESS: "{{ item.bmc.address }}"
+        DIR: "{{ __hypervisor_bmc_etc }}/{{ item.name }}"
+      loop: "{{ __hypervisor_bmcs }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: __hypervisor_bmc_certificates
+      changed_when: "'changed' in __hypervisor_bmc_certificates.stdout | default('')"
+
+    # The password reaches the host on stdin alone. Redfish's file is read
+    # at every request.
+    - name: Write the passwords of Redfish
+      ansible.builtin.command:
+        argv: ["{{ __hypervisor_bmc_venv }}/bin/python", -c, "{{ lookup('ansible.builtin.file', 'htpasswd.py') }}",
+               "{{ __hypervisor_bmc_etc }}/{{ item.name }}/htpasswd", "{{ item.bmc.user }}", ofzhur-bmc]
+        stdin: "{{ (hypervisor_machines | selectattr('name', 'equalto', item.name) | first).bmc.password }}"
+        stdin_add_newline: false
+      loop: "{{ __hypervisor_bmcs }}"
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+      register: __hypervisor_bmc_password
+      changed_when: "'changed' in __hypervisor_bmc_password.stdout | default('')"
+
+    # IPMI proves the password without sending it, so its server needs the
+    # password itself.
+    - name: Write the passwords of IPMI
+      ansible.builtin.copy:
+        content: "{{ (hypervisor_machines | selectattr('name', 'equalto', item.name) | first).bmc.password }}"
+        dest: "{{ __hypervisor_bmc_etc }}/{{ item.name }}/password"
+        owner: root
+        group: ofzhur-bmc
+        mode: "0640"
+      loop: "{{ __hypervisor_bmcs | selectattr('bmc.ipmi') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+      when: not ansible_check_mode or item.name in __hypervisor_host.bmcs
+      register: __hypervisor_ipmi_passwords
+
+    - name: Write the settings of the BMCs
+      ansible.builtin.template:
+        src: "{{ item.1 }}.j2"
+        dest: "{{ __hypervisor_bmc_etc }}/{{ item.0.name }}/{{ item.1 }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ __hypervisor_bmcs | product(['bmc.conf', 'env']) | list }}"
+      loop_control:
+        label: "{{ item.0.name }}/{{ item.1 }}"
+      register: __hypervisor_bmc_conf
+
+    - name: Write the units of the BMCs
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: /etc/systemd/system/{{ item }}
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [ofzhur-bmc@.service, ofzhur-ipmi@.service]
+      register: __hypervisor_bmc_units
+
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: __hypervisor_bmc_units is changed
+
+    - name: Select the BMCs to restart
+      ansible.builtin.set_fact:
+        __hypervisor_bmc_restart: >-
+          {{ (__hypervisor_bmcs | map(attribute='name') | list
+              if __hypervisor_bmc_units is changed or __hypervisor_bmc_install is changed or __hypervisor_bmc_files is changed
+              else __hypervisor_bmc_conf.results | selectattr('changed') | map(attribute='item.0.name') | list
+                   + __hypervisor_bmc_certificates.results | selectattr('changed') | map(attribute='item.name') | list
+                   + __hypervisor_ipmi_passwords.results | default([]) | selectattr('changed') | map(attribute='item.name') | list)
+             | unique | intersect(__hypervisor_host.bmcs) }}
+
+    # Not restarted: one that was stopped above is started below.
+    - name: Stop the BMCs that changed
+      ansible.builtin.command:
+        argv: [systemctl, stop, "ofzhur-ipmi@{{ item }}.service", "ofzhur-bmc@{{ item }}.service"]
+      loop: "{{ __hypervisor_bmc_restart }}"
+      changed_when: true
+
+    - name: Start the BMCs
+      ansible.builtin.systemd_service:
+        name: ofzhur-bmc@{{ item }}.service
+        enabled: true
+        state: started
+      loop: "{{ __hypervisor_bmcs | map(attribute='name') | list }}"
+      when: not ansible_check_mode or item in __hypervisor_host.bmcs
+
+    - name: Start IPMI, or stop it
+      ansible.builtin.systemd_service:
+        name: ofzhur-ipmi@{{ item.name }}.service
+        enabled: "{{ item.bmc.ipmi }}"
+        state: "{{ 'started' if item.bmc.ipmi else 'stopped' }}"
+      loop: "{{ __hypervisor_bmcs }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: not ansible_check_mode or item.name in __hypervisor_host.bmcs
+
+    - name: Remove the passwords of IPMI where it is not wanted
+      ansible.builtin.file:
+        path: "{{ __hypervisor_bmc_etc }}/{{ item.name }}/password"
+        state: absent
+      loop: "{{ __hypervisor_bmcs | rejectattr('bmc.ipmi') | list }}"
+      loop_control:
+        label: "{{ item.name }}"

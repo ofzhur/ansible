@@ -1,15 +1,11 @@
 {{ __hypervisor_marker }}
 # Python, read by sushy-emulator.
-SUSHY_EMULATOR_LISTEN_IP = '{{ __hypervisor_bmc.address }}'
-SUSHY_EMULATOR_LISTEN_PORT = {{ hypervisor_bmc_port }}
-SUSHY_EMULATOR_SSL_CERT = '{{ __hypervisor_bmc_etc }}/{{ __hypervisor_bmc.address }}.crt'
-SUSHY_EMULATOR_SSL_KEY = '{{ __hypervisor_bmc_etc }}/{{ __hypervisor_bmc.address }}.key'
-SUSHY_EMULATOR_AUTH_FILE = '{{ __hypervisor_bmc_etc }}/htpasswd'
+SUSHY_EMULATOR_LISTEN_IP = '{{ item.0.bmc.address }}'
+SUSHY_EMULATOR_LISTEN_PORT = 443
+SUSHY_EMULATOR_SSL_CERT = '{{ __hypervisor_bmc_etc }}/{{ item.0.name }}/bmc.crt'
+SUSHY_EMULATOR_SSL_KEY = '{{ __hypervisor_bmc_etc }}/{{ item.0.name }}/bmc.key'
+SUSHY_EMULATOR_AUTH_FILE = '{{ __hypervisor_bmc_etc }}/{{ item.0.name }}/htpasswd'
 SUSHY_EMULATOR_LIBVIRT_URI = 'qemu:///system'
-SUSHY_EMULATOR_STATE_DIR = '/var/lib/ofzhur-bmc'
-# The machines of the role alone.
-SUSHY_EMULATOR_ALLOWED_INSTANCES = [
-{% for m in __hypervisor_read.present %}
-    '{{ m.uuid }}',  # {{ m.name }}
-{% endfor %}
-]
+SUSHY_EMULATOR_STATE_DIR = '/var/lib/ofzhur-bmc/{{ item.0.name }}'
+# Its machine alone.
+SUSHY_EMULATOR_ALLOWED_INSTANCES = ['{{ item.0.uuid }}']

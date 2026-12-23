@@ -1,0 +1,40 @@
+{{ __hypervisor_marker }}
+[Unit]
+Description=BMC of the virtual machine %i, Redfish (sushy-emulator)
+Documentation=https://docs.openstack.org/sushy-tools/latest/
+Wants=network-online.target
+After=network-online.target libvirtd.service
+
+[Service]
+EnvironmentFile={{ __hypervisor_bmc_etc }}/%i/env
+# The BMC's address, on an interface that no network configuration of the
+# host manages: the host answers for it in the network it is in.
+ExecStartPre=-+ip link add {{ __hypervisor_bmc_interface }} type dummy
+ExecStartPre=+ip link set {{ __hypervisor_bmc_interface }} up
+ExecStartPre=+ip address replace ${ADDRESS}/32 dev {{ __hypervisor_bmc_interface }}
+ExecStart={{ __hypervisor_bmc_venv }}/bin/sushy-emulator --config {{ __hypervisor_bmc_etc }}/%i/bmc.conf
+ExecStopPost=-+ip address del ${ADDRESS}/32 dev {{ __hypervisor_bmc_interface }}
+StateDirectory=ofzhur-bmc/%i
+StateDirectoryMode=0700
+# An image to insert is downloaded there first, on the disk, not in memory.
+Environment=TMPDIR=/var/lib/ofzhur-bmc/%i PYTHONUNBUFFERED=1
+User=ofzhur-bmc
+UMask=0077
+Restart=always
+RestartSec=5
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

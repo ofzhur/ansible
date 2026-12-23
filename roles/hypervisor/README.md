@@ -2,9 +2,10 @@
 
 A KVM host whose virtual machines behave like bare metal: each has a fixed
 identity, UEFI that boots from the network and then from its disk, and a
-Redfish BMC for its power, boot device and media. The role installs no
-operating system on them: that is
-[ump](https://github.com/ofzhur/ump)'s, as on any server.
+BMC of its own, Redfish and IPMI, for its power, boot device, media and
+serial console. The role installs no operating system on them: that is
+[ump](https://github.com/ofzhur/ump)'s, Ironic's or Metal3's, as on any
+server.
 
 ```yaml
 # playbooks/20-hypervisor.yml
@@ -17,17 +18,19 @@ operating system on them: that is
 
 ```yaml
 # inventory/host_vars/hv-01.yml
-hypervisor_bmc_password: "{{ vault_bmc_password }}"
 hypervisor_machines:
   - name: node-01
     vcpus: 2
     memory: 4096                 # MiB
     disks: [{size: 40}]          # GiB
     nics: [{bridge: br0}]
+    bmc:
+      address: 192.0.2.31
+      password: "{{ vault_bmc_passwords['node-01'] }}"
 ```
 
 The run ends with what a provisioner needs of each machine: its MACs and
-the URL of its system at the BMC.
+the URL of its BMC.
 
 ## Machines
 
@@ -37,6 +40,7 @@ the URL of its system at the BMC.
 | `vcpus`, `memory` | required | Cores, MiB. The host's CPU is passed through, nested virtualization included. |
 | `disks` | required | 1 to 6, each `{size: GiB}`: qcow2 files `NAME-N.qcow2`, SCSI disks with a serial number and a WWN. |
 | `nics` | required | Each `bridge`, `mac` (derived when not set), `model`: `virtio` (default) or `e1000e`. |
+| `bmc` | none | [Its BMC](#the-bmcs). |
 | `autostart` | `true` | On with the host, as a server set to power on after a power loss. |
 | `state` | `present` | `absent`: turned off, its definition removed. Its disks stay. |
 
@@ -61,7 +65,7 @@ the URL of its system at the BMC.
   media set through the BMC; without a change they stay.
 - A disk is created once and never changed or removed; its `size` counts
   then alone.
-- A machine taken out of the list stays, out of the BMC's reach.
+- A machine taken out of the list stays, without its BMC.
 
 ## The host
 
@@ -70,38 +74,76 @@ bridges are the host's: the role makes none, since one on the host's only
 card moves its address, and a mistake there ends the connection.
 
 The run fails before any change when there is no `/dev/kvm`, a bridge is
-missing, the machines have more memory than the host, or libvirt has a
-machine of that name the role did not define.
+missing, the machines have more memory than the host, a BMC's address is
+in no network of the host or the host's own, or libvirt has a machine of
+that name the role did not define.
 
-## The BMC
+## The BMCs
 
-sushy-emulator, of OpenStack's
-[sushy-tools](https://docs.openstack.org/sushy-tools/latest/), as the
-service `ofzhur-bmc`: one address for the host, a system per machine,
-`https://ADDRESS:8000/redfish/v1/Systems/UUID`.
+A BMC per machine, at an address of its own, as a server's is:
+`https://ADDRESS/redfish/v1/Systems/UUID`, and `ipmi://ADDRESS` on
+request. It knows its machine alone.
 
-| Variable | Default | |
+| Key of `bmc` | Default | |
 |---|---|---|
-| `hypervisor_bmc` | `true` | `false` stops it and removes its unit. |
-| `hypervisor_bmc_password` | required | 8 to 72 bytes. A bcrypt hash on the host, never logged. |
-| `hypervisor_bmc_user` | `admin` | |
-| `hypervisor_bmc_address` | the default route's | An IPv4 address of the host. |
-| `hypervisor_bmc_port` | `8000` | |
-| `hypervisor_bmc_sources` | the default route's network | Let in by [ofzhur.ansible.firewall](../firewall/README.md), announced as `hypervisor`; `hypervisor_firewall: false` announces nothing. |
+| `address` | required | An IPv4 address in a network the host is attached to, used by nothing else. |
+| `password` | required | 8 to 72 bytes; with `ipmi` 16 at most, IPMI's limit. Never logged. |
+| `user` | `admin` | |
+| `ipmi` | `false` | IPMI over LAN too, UDP 623. |
 
-- It is in no distribution: pinned releases from PyPI
-  (`files/requirements.txt`) in `/opt/ofzhur-bmc`, with the
+- Redfish is sushy-emulator, of OpenStack's
+  [sushy-tools](https://docs.openstack.org/sushy-tools/latest/), the
+  service `ofzhur-bmc@NAME`; IPMI is
+  [VirtualBMC](https://docs.openstack.org/virtualbmc/latest/),
+  `ofzhur-ipmi@NAME`. They are in no distribution: pinned releases from
+  PyPI (`files/requirements.txt`) in `/opt/ofzhur-bmc`, with the
   distribution's libvirt binding.
-- The certificate is self-signed, `/etc/ofzhur/bmc/ADDRESS.crt`, for 10
-  years.
-- It sees the machines of `hypervisor_machines` alone. Its user is in the
-  group `libvirt`, though, which is as good as root on the host, and its
-  server is Flask's: for a management network, not for the internet.
-- A boot device set through it stays until set again: there is no
-  `Once`. `Pxe` is the network, then the disks, as the role has it; `Hdd`
-  is the disks alone.
-- Virtual media are images it downloads from a URL into the libvirt pool
-  `default`.
+- The service brings its address up, on the dummy interface `ofzhur-bmc`,
+  and the host answers for it in its network. The host's own network
+  configuration is not touched.
+- The certificate is self-signed, `/etc/ofzhur/bmc/NAME/bmc.crt`, for 10
+  years. Redfish's password is a bcrypt hash on the host; IPMI needs the
+  password itself, in a file its service alone can read.
+- Their user is in the group `libvirt`, which is as good as root on the
+  host, and Redfish's server is Flask's: for a management network, not
+  for the internet.
+- [ofzhur.ansible.firewall](../firewall/README.md) lets in
+  `hypervisor_bmc_sources`, by default the networks of the BMCs'
+  addresses, announced as `hypervisor`; `hypervisor_firewall: false`
+  announces nothing. A provisioner in another network has to be named.
+
+### Boot device and media
+
+- One set through Redfish stays until set again: `Once` is taken as
+  `Continuous`. `Pxe` is the network, then the disks, as the role has it;
+  `Hdd` is the disks alone.
+- One set through IPMI is that device alone, with nothing after it. IPMI
+  reads it back from the machine's next power cycle on.
+- Virtual media are images the BMC downloads from a URL into the libvirt
+  pool `default`; the certificate of an `https` URL is not checked.
+
+### Ironic and Metal3
+
+```yaml
+# Metal3. Virtual media need no DHCP or PXE in the machine's network.
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  name: node-01
+spec:
+  online: true
+  bootMACAddress: 52:54:00:00:00:01
+  bootMode: UEFI
+  bmc:
+    address: redfish-virtualmedia+https://192.0.2.31/redfish/v1/Systems/UUID
+    credentialsName: node-01-bmc
+    disableCertificateVerification: true
+```
+
+The UUID and the MAC are in the last lines of the run. In Ironic itself:
+driver `redfish`, `redfish_address` `https://192.0.2.31`, and
+`redfish_verify_ca` the certificate's path or `false`. `ipmi://192.0.2.31`
+is for network boot alone.
 
 ## Other variables
 
@@ -111,5 +153,7 @@ service `ofzhur-bmc`: one address for the host, a system per machine,
 | `hypervisor_emulation` | `false` | Without KVM, in software, on any architecture: for tests. |
 
 A second run changes nothing. Tested on Ubuntu 24.04, 26.04 and Debian 13
-in containers, without KVM. On a host of another system (FreeBSD) the role
+in containers, without KVM: machines booted from virtual media through
+[sushy](https://docs.openstack.org/sushy/latest/), Ironic's Redfish
+library, from the network and from their disks. On a host of another system (FreeBSD) the role
 changes nothing and says so in one line. Modules: `ansible.builtin` only.

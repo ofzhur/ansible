@@ -10,7 +10,13 @@
 - name: Read the machines
   ansible.builtin.set_fact:
     __hypervisor_read: >-
-      {%- set ns = namespace(present=[], absent=[], errors=[], macs=[]) -%}
+      {%- macro ipv4(s) -%}
+      {%-   if s is string and s is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$') and s.split('.') | map('int') | max <= 255 -%}
+      {%-     set o = s.split('.') | map('int') | list -%}
+      {{-     ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3] -}}
+      {%-   else -%}-1{%- endif -%}
+      {%- endmacro -%}
+      {%- set ns = namespace(present=[], absent=[], errors=[], macs=[], addresses=[]) -%}
       {%- for m in hypervisor_machines -%}
       {%-   set e = namespace(l=[], disks=[], nics=[]) -%}
       {%-   if m.name is not match(__hypervisor_re_name) -%}
@@ -39,7 +45,19 @@
       {%-       set ns.macs = ns.macs + [mac] -%}
       {%-       set e.nics = e.nics + [{'mac': mac, 'bridge': n.bridge, 'model': n.model | default('virtio', true)}] -%}
       {%-     endfor -%}
-      {%-     set ns.present = ns.present + [{'name': m.name, 'uuid': ('ofzhur.ansible.hypervisor/' ~ m.name) | to_uuid,
+      {%-     set b = namespace(bmc=none) -%}
+      {%-     if m.bmc | default(none) is not none -%}
+      {%-       set b.bmc = {'address': m.bmc.address, 'user': m.bmc.user | default('admin', true), 'ipmi': m.bmc.ipmi | default(false, true) | bool} -%}
+      {%-       set bytes = m.bmc.password | string | b64encode | b64decode(encoding='latin-1') | length -%}
+      {%-       if ipv4(b.bmc.address) | int < 0 -%}{%- set e.l = e.l + ['bmc: address: ' ~ b.bmc.address ~ ' is no IPv4 address'] -%}{%- endif -%}
+      {%-       if b.bmc.address in ns.addresses -%}{%- set e.l = e.l + ['bmc: address: ' ~ b.bmc.address ~ ' is taken by another machine'] -%}{%- endif -%}
+      {%-       if b.bmc.user is not match('^[A-Za-z0-9_.-]{1,16}$') -%}{%- set e.l = e.l + ['bmc: user: 1-16 letters, digits, _ . -'] -%}{%- endif -%}
+      {%-       if not 8 <= bytes <= (16 if b.bmc.ipmi else 72) or m.bmc.password | string is search('[\x00-\x1f]') -%}
+      {%-         set e.l = e.l + ['bmc: password: 8 to 72 bytes, with ipmi 16 at most, no control characters'] -%}
+      {%-       endif -%}
+      {%-       set ns.addresses = ns.addresses + [b.bmc.address] -%}
+      {%-     endif -%}
+      {%-     set ns.present = ns.present + [{'name': m.name, 'bmc': b.bmc, 'uuid': ('ofzhur.ansible.hypervisor/' ~ m.name) | to_uuid,
                 'serial': m.name | hash('md5') | upper | truncate(12, true, ''), 'vcpus': m.vcpus | default(0) | int,
                 'memory': m.memory | default(0) | int, 'autostart': m.autostart | default(true) | bool,
                 'disks': e.disks, 'nics': e.nics}] -%}
@@ -61,20 +79,6 @@
     fail_msg: "hypervisor: {{ inventory_hostname }}: {{ __hypervisor_read.errors | join('; ') }}"
     quiet: true
 
-- name: Refuse a BMC without a password
-  ansible.builtin.assert:
-    that:
-      - hypervisor_bmc_password | default('', true) | length >= 8
-      - hypervisor_bmc_password | default('', true) | b64encode | b64decode(encoding='latin-1') | length <= 72
-      - hypervisor_bmc_password | default('', true) is not search('[\x00-\x1f]')
-      - hypervisor_bmc_user is match('^[A-Za-z0-9_.-]+$')
-      - 1 <= hypervisor_bmc_port <= 65535
-    fail_msg: >-
-      hypervisor: {{ inventory_hostname }}: the BMC needs hypervisor_bmc_password (8 to 72 bytes, no control characters),
-      hypervisor_bmc_user (letters, digits, _ . -) and hypervisor_bmc_port (1 to 65535); or hypervisor_bmc: false
-    quiet: true
-  when: hypervisor_bmc
-
 # What the machines need of the host, and the machines libvirt has:
 # "machine NAME CHECKSUM", the checksum of the definition the role gave it
 # (its metadata, which sushy-emulator keeps when it changes the boot
@@ -86,10 +90,9 @@
     test -c /dev/kvm && echo kvm
     awk '/^MemTotal:/ {print "memory", int($2 / 1024)}' /proc/meminfo
     for b in /sys/class/net/*/bridge; do test -d "$b" && basename "$(dirname "$b")" | sed 's/^/bridge /'; done
-    ip -o -4 route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1 | while read -r i; do
-      ip -o -4 address show dev "$i" scope global | awk 'NR == 1 {print "address", $4}'
-    done
-    ip -o -4 address show 2>/dev/null | awk '{sub("/.*", "", $4); print "has", $4}'
+    ip -o -4 address show scope global 2>/dev/null | awk '$2 != "{{ __hypervisor_bmc_interface }}" {print "address", $4}'
+    test -e /etc/systemd/system/ofzhur-bmc@.service &&
+      for d in {{ __hypervisor_bmc_etc }}/*/; do test -d "$d" && echo "bmc $(basename "$d") $(sed -n 's/^ADDRESS=//p' "$d/env" 2>/dev/null)"; done
     export LC_ALL=C
     if command -v virsh >/dev/null && names=$(virsh -c qemu:///system list --all --name); then
       echo libvirt
@@ -107,8 +110,28 @@
 - name: Read the host
   ansible.builtin.set_fact:
     __hypervisor_host: >-
+      {%- macro ipv4(s) -%}
+      {%-   if s is string and s is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$') and s.split('.') | map('int') | max <= 255 -%}
+      {%-     set o = s.split('.') | map('int') | list -%}
+      {{-     ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3] -}}
+      {%-   else -%}-1{%- endif -%}
+      {%- endmacro -%}
       {%- set lines = __hypervisor_probe.stdout_lines -%}
-      {%- set ns = namespace(machines={}) -%}
+      {%- set ns = namespace(machines={}, networks=[], errors=[]) -%}
+      {%- set addresses = lines | select('match', '^address ') | map('regex_replace', '^address ', '') | list -%}
+      {%- for b in __hypervisor_read.present | map(attribute='bmc') | select -%}
+      {%-   set c = namespace(found=[]) -%}
+      {%-   for a in addresses -%}
+      {%-     set size = 2 ** (32 - a.split('/')[1] | int) -%}
+      {%-     if ipv4(a.split('/')[0]) | int // size == ipv4(b.address) | int // size -%}{%- set c.found = c.found + [a] -%}{%- endif -%}
+      {%-   endfor -%}
+      {%-   set ns.networks = ns.networks + c.found -%}
+      {%-   if b.address in addresses | map('split', '/') | map('first') -%}
+      {%-     set ns.errors = ns.errors + ['the address ' ~ b.address ~ ' of a BMC is one of the host itself'] -%}
+      {%-   elif not c.found -%}
+      {%-     set ns.errors = ns.errors + ['the address ' ~ b.address ~ ' of a BMC is in no network of the host'] -%}
+      {%-   endif -%}
+      {%- endfor -%}
       {%- for l in lines | select('match', '^machine ') -%}
       {%-   set f = l.split(' ') -%}
       {%-   set ns.machines = ns.machines | combine({f[1]: {'checksum': f[2], 'autostart': f[3] == 'enable'}}) -%}
@@ -116,15 +139,10 @@
       {{ {'arch': (lines | select('match', '^arch ') | first)[5:], 'apt': 'apt' in lines, 'kvm': 'kvm' in lines,
           'memory': (lines | select('match', '^memory ') | first)[7:] | int,
           'bridges': lines | select('match', '^bridge ') | map('regex_replace', '^bridge ', '') | list,
-          'address': (lines | select('match', '^address ') | first | default('address '))[8:],
-          'addresses': lines | select('match', '^has ') | map('regex_replace', '^has ', '') | list,
+          'networks': ns.networks | unique | list, 'errors': ns.errors,
+          'bmcs': lines | select('match', '^bmc ') | map('split', ' ') | map(attribute=1) | select('match', __hypervisor_re_name) | list,
+          'bmc_addresses': lines | select('match', '^bmc ') | map('regex_replace', '^bmc ', '') | list,
           'libvirt': 'libvirt' in lines, 'machines': ns.machines} }}
-
-- name: Read the address of the BMC
-  ansible.builtin.set_fact:
-    __hypervisor_bmc: >-
-      {{ {'address': hypervisor_bmc_address | default(__hypervisor_host.address.split('/')[0], true),
-          'sources': hypervisor_bmc_sources | default([__hypervisor_host.address] if __hypervisor_host.address else [], true)} }}
 
 - name: Refuse machines this host cannot run
   ansible.builtin.assert:
@@ -148,14 +166,17 @@
             else ['machines in libvirt the role did not define: ' ~ __hypervisor_foreign | join(', ')])
          + ([] if __hypervisor_memory | int <= __hypervisor_host.memory
             else ['the machines have ' ~ __hypervisor_memory ~ ' MiB, the host ' ~ __hypervisor_host.memory])
-         + ([] if not hypervisor_bmc or __hypervisor_bmc.address in __hypervisor_host.addresses
-            else ['hypervisor_bmc_address: ' ~ (__hypervisor_bmc.address or 'no default route, set it') ~ ' is no address of the host']) }}
+         + __hypervisor_host.errors }}
 
 # --- the host --------------------------------------------------------------
 
+- name: Select the BMCs
+  ansible.builtin.set_fact:
+    __hypervisor_bmcs: "{{ __hypervisor_read.present | selectattr('bmc') | list }}"
+
 - name: Install QEMU and libvirt
   ansible.builtin.apt:
-    name: "{{ __hypervisor_packages + (__hypervisor_bmc_packages if hypervisor_bmc else []) }}"
+    name: "{{ __hypervisor_packages + (__hypervisor_bmc_packages if __hypervisor_bmcs else []) }}"
     install_recommends: false
     update_cache: true
     cache_valid_time: 86400
@@ -175,7 +196,7 @@
     group: root
     mode: "0711"
 
-# The BMC puts the images it inserts there.
+# The BMCs put the images they insert there.
 - name: Create the storage pool
   ansible.builtin.shell: |
     set -eu
@@ -250,29 +271,32 @@
   loop: "{{ __hypervisor_read.absent | intersect(__hypervisor_host.machines | list) }}"
   changed_when: true
 
-# --- the BMC ---------------------------------------------------------------
+# --- the BMCs --------------------------------------------------------------
 
-- name: The BMC
+- name: The BMCs
   ansible.builtin.include_tasks:
-    file: "{{ 'bmc' if hypervisor_bmc else 'no-bmc' }}.yml"
+    file: bmc.yml
 
-- name: Announce the BMC to the firewall
+- name: Announce the BMCs to the firewall
   ansible.builtin.include_role:
     name: ofzhur.ansible.firewall
     tasks_from: announce
   vars:
+    __hypervisor_sources: "{{ hypervisor_bmc_sources | default(__hypervisor_host.networks, true) }}"
     firewall_announce:
       name: hypervisor
-      rules: "{{ [{'proto': 'tcp', 'port': hypervisor_bmc_port, 'sources': __hypervisor_bmc.sources, 'comment': 'redfish'}]
-                 if hypervisor_bmc and hypervisor_firewall else [] }}"
+      rules: "{{ ([{'proto': 'tcp', 'port': 443, 'sources': __hypervisor_sources, 'comment': 'redfish'}]
+                  if hypervisor_firewall and __hypervisor_bmcs else [])
+                 + ([{'proto': 'udp', 'port': 623, 'sources': __hypervisor_sources, 'comment': 'ipmi'}]
+                    if hypervisor_firewall and __hypervisor_bmcs | selectattr('bmc.ipmi') | list else []) }}"
 
 # What a provisioner needs of each machine.
 - name: The machines
   ansible.builtin.debug:
     msg: >-
       {{ item.name }}: mac {{ item.nics | map(attribute='mac') | join(', ') }}{{
-         ', bmc https://' ~ __hypervisor_bmc.address ~ ':' ~ hypervisor_bmc_port ~ '/redfish/v1/Systems/' ~ item.uuid
-         if hypervisor_bmc else '' }}
+         ', bmc https://' ~ item.bmc.address ~ '/redfish/v1/Systems/' ~ item.uuid if item.bmc else '' }}{{
+         ', ipmi://' ~ item.bmc.address if item.bmc and item.bmc.ipmi else '' }}
   loop: "{{ __hypervisor_read.present }}"
   loop_control:
     label: "{{ item.name }}"

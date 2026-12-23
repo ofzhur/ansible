@@ -3,7 +3,7 @@
 
 galaxy_info:
   author: Oleg Zhurko
-  description: A KVM host whose virtual machines behave like bare metal, with a Redfish BMC (sushy-emulator).
+  description: A KVM host whose virtual machines behave like bare metal, each with a BMC of its own (Redfish, IPMI).
   license: MIT
   min_ansible_version: "2.16"
   platforms:
