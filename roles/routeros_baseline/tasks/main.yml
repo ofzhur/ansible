@@ -1,0 +1,122 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# meta/argument_specs.yml has been checked before the first task. Nothing
+# here runs on the router but its own commands, over ssh from here.
+
+- name: Look for mistakes in the variables
+  ansible.builtin.assert:
+    that: __routeros_errors == []
+    fail_msg: "routeros_baseline: {{ inventory_hostname }}: {{ __routeros_errors | join('; ') }}"
+    quiet: true
+  tags: [render]
+  vars:
+    __routeros_errors: >-
+      {%- macro ipv4(s) -%}
+      {%-   if s is string and s is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$') and s.split('.') | map('int') | max <= 255 -%}
+      {%-     set o = s.split('.') | map('int') | list -%}
+      {{-     ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3] -}}
+      {%-   else -%}-1{%- endif -%}
+      {%- endmacro -%}
+      {%- macro net(s, host) -%}
+      {%-   set p = (s | string).split('/') -%}
+      {%-   if p | length == 2 and p[1] is match('^([1-9]|[12][0-9]|3[0-2])$') and ipv4(p[0]) | int >= 0
+              and (host or ipv4(p[0]) | int % 2 ** (32 - p[1] | int) == 0) -%}1{%- else -%}0{%- endif -%}
+      {%- endmacro -%}
+      {%- macro within(a, cidr) -%}
+      {%-   set size = 2 ** (32 - cidr.split('/')[1] | int) -%}
+      {{-   1 if ipv4(a) | int >= 0 and ipv4(a) | int // size == ipv4(cidr.split('/')[0]) | int // size else 0 -}}
+      {%- endmacro -%}
+      {%- set ns = namespace(l=[], pvid=[]) -%}
+      {%- set word = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$' -%}
+      {%- set zones = ['UPLINK'] + routeros_segments | map(attribute='zone') | unique | list -%}
+      {%- for w in [routeros_identity, routeros_uplink.interface, routeros_user] + routeros_ntp_servers if w is not match(word) and w is not match('^[a-z0-9.-]{1,253}$') -%}
+      {%-   set ns.l = ns.l + [w ~ ': letters, digits, _ . -'] -%}
+      {%- endfor -%}
+      {%- if routeros_timezone is not match('^[A-Za-z0-9_+/-]+$') -%}{%- set ns.l = ns.l + ['routeros_timezone: such as Europe/Berlin'] -%}{%- endif -%}
+      {%- for n in [routeros_prefix] + routeros_management_sources + (routeros_bgp | default({}, true)).accept | default([], true) if net(n, false) | int == 0 -%}
+      {%-   set ns.l = ns.l + [n ~ ' is no IPv4 network'] -%}
+      {%- endfor -%}
+      {%- for a in [routeros_uplink.gateway] + routeros_uplink.dns if ipv4(a) | int < 0 -%}
+      {%-   set ns.l = ns.l + ['routeros_uplink: ' ~ a ~ ' is no IPv4 address'] -%}
+      {%- endfor -%}
+      {%- if net(routeros_uplink.address, true) | int == 0 -%}
+      {%-   set ns.l = ns.l + ['routeros_uplink: address: ' ~ routeros_uplink.address ~ ' is no address with a prefix length'] -%}
+      {%- elif within(routeros_uplink.gateway, routeros_uplink.address) | int == 0 -%}
+      {%-   set ns.l = ns.l + ['routeros_uplink: the gateway is not in the network of the address'] -%}
+      {%- endif -%}
+      {%- for s in routeros_segments -%}
+      {%-   set e = namespace(l=[]) -%}
+      {%-   set ports = s.untagged | default([], true) + s.tagged | default([], true) -%}
+      {%-   if s.name is not match('^[a-z][a-z0-9-]{0,14}$') or s.name == 'bridge' -%}{%- set e.l = e.l + ['name: 1-15 lower-case letters, digits, -'] -%}{%- endif -%}
+      {%-   if s.zone is not match('^[A-Z][A-Z0-9-]{0,30}$') or s.zone == 'UPLINK' -%}{%- set e.l = e.l + ['zone: upper-case, not UPLINK'] -%}{%- endif -%}
+      {%-   if not 2 <= s.vlan | int <= 4094 -%}{%- set e.l = e.l + ['vlan: 2 to 4094'] -%}{%- endif -%}
+      {%-   if ports | reject('match', word) | list -%}{%- set e.l = e.l + ['ports: letters, digits, _ . -'] -%}{%- endif -%}
+      {%-   if ports | unique | length != ports | length -%}{%- set e.l = e.l + ['a port twice'] -%}{%- endif -%}
+      {%-   if routeros_uplink.interface in ports -%}{%- set e.l = e.l + [routeros_uplink.interface ~ ' is the uplink'] -%}{%- endif -%}
+      {%-   for p in s.untagged | default([], true) if p in ns.pvid -%}{%- set e.l = e.l + [p ~ ' is untagged in another segment'] -%}{%- endfor -%}
+      {%-   set ns.pvid = ns.pvid + s.untagged | default([], true) -%}
+      {%-   if net(s.address, true) | int == 0 -%}
+      {%-     set e.l = e.l + ['address: ' ~ s.address ~ ' is no address with a prefix length'] -%}
+      {%-   else -%}
+      {%-     if net(routeros_prefix, false) | int and within(s.address.split('/')[0], routeros_prefix) | int == 0 -%}{%- set e.l = e.l + ['address: not in routeros_prefix'] -%}{%- endif -%}
+      {%-     for o in routeros_segments if o.name != s.name and net(o.address, true) | int and within(o.address.split('/')[0], s.address) | int -%}
+      {%-       set e.l = e.l + ['its network is that of ' ~ o.name] -%}
+      {%-     endfor -%}
+      {%-     if s.dhcp | default(none) -%}
+      {%-       set pool = s.dhcp.pool.split('-') -%}
+      {%-       if pool | length != 2 or within(pool[0], s.address) | int == 0 or within(pool[1], s.address) | int == 0 or ipv4(pool[0]) | int > ipv4(pool[1]) | int
+                  or ipv4(pool[0]) | int <= ipv4(s.address.split('/')[0]) | int <= ipv4(pool[1]) | int -%}
+      {%-         set e.l = e.l + ['dhcp: pool: FIRST-LAST in its network, without the router'] -%}
+      {%-       else -%}
+      {%-         for l in s.dhcp.leases | default([], true) -%}
+      {%-           if l.name is not match(word) or l.mac is not match('^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$') -%}{%- set e.l = e.l + ['dhcp: lease ' ~ l.name ~ ': name or mac'] -%}{%- endif -%}
+      {%-           if within(l.address, s.address) | int == 0 or ipv4(pool[0]) | int <= ipv4(l.address) | int <= ipv4(pool[1]) | int -%}
+      {%-             set e.l = e.l + ['dhcp: lease ' ~ l.name ~ ': an address of the network outside the pool'] -%}
+      {%-           endif -%}
+      {%-         endfor -%}
+      {%-         for k in ['mac', 'address'] if s.dhcp.leases | default([], true) | map(attribute=k) | map('lower') | unique | length != s.dhcp.leases | default([], true) | length -%}
+      {%-           set e.l = e.l + ['dhcp: leases: a ' ~ k ~ ' twice'] -%}
+      {%-         endfor -%}
+      {%-       endif -%}
+      {%-       if s.dhcp.lease_time | default('1h', true) is not match('^([0-9]+[smhdw])+$') -%}{%- set e.l = e.l + ['dhcp: lease_time: such as 1h'] -%}{%- endif -%}
+      {%-       for a in s.dhcp.dns | default([], true) if ipv4(a) | int < 0 -%}{%- set e.l = e.l + ['dhcp: dns: ' ~ a ~ ' is no IPv4 address'] -%}{%- endfor -%}
+      {%-     endif -%}
+      {%-   endif -%}
+      {%-   set ns.l = ns.l + e.l | map('regex_replace', '^', 'segment ' ~ s.name ~ ': ') | list -%}
+      {%- endfor -%}
+      {%- for k in ['name', 'vlan'] if routeros_segments | map(attribute=k) | unique | length != routeros_segments | length -%}
+      {%-   set ns.l = ns.l + ['routeros_segments: a ' ~ k ~ ' twice'] -%}
+      {%- endfor -%}
+      {%- for z in routeros_forward | map(attribute='from') | list + routeros_forward | map(attribute='to') | list + [routeros_rescue_zone] if z not in zones -%}
+      {%-   set ns.l = ns.l + ['no zone ' ~ z] -%}
+      {%- endfor -%}
+      {%- if routeros_rescue_zone == 'UPLINK' -%}{%- set ns.l = ns.l + ['routeros_rescue_zone: not the uplink'] -%}{%- endif -%}
+      {%- for p in (routeros_bgp | default({}, true)).peers | default([], true) if p.name is not match(word) or ipv4(p.address) | int < 0 -%}
+      {%-   set ns.l = ns.l + ['routeros_bgp: peer ' ~ p.name ~ ': name or address'] -%}
+      {%- endfor -%}
+      {{ ns.l }}
+
+- name: Create the directory of the configuration
+  ansible.builtin.file:
+    path: "{{ routeros_config | dirname }}"
+    state: directory
+    mode: "0755"
+  tags: [render]
+
+- name: Render the configuration
+  ansible.builtin.template:
+    src: router.rsc.j2
+    dest: "{{ routeros_config }}"
+    mode: "0644"
+  tags: [render]
+
+- name: Check it on the router
+  ansible.builtin.include_tasks:
+    file: check.yml
+  when: not ansible_check_mode
+
+- name: Replace the router's configuration
+  ansible.builtin.include_tasks:
+    file: apply.yml
+  when: routeros_apply | bool and not ansible_check_mode

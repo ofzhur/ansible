@@ -1,0 +1,82 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+argument_specs:
+  main:
+    short_description: The whole configuration of a MikroTik router, RouterOS 7, as code
+    description:
+      - Renders the configuration to a file, uploads it and has the router check its syntax.
+      - With O(routeros_apply) and a confirmation at the terminal, backs the router up, resets it and has it run the file.
+    options:
+      routeros_uplink:
+        description: The routed port to the network upstream.
+        type: dict
+        required: true
+        options:
+          interface: {type: str, required: true, description: Its port.}
+          address: {type: str, required: true, description: "Its address with the prefix length, such as C(192.0.2.5/24)."}
+          gateway: {type: str, required: true, description: The default route.}
+          dns: {type: list, elements: str, required: true, description: "The DNS servers, of the router and of the DHCP clients."}
+      routeros_segments:
+        description: The networks behind the router, each a VLAN of one bridge.
+        type: list
+        elements: dict
+        required: true
+        options:
+          name: {type: str, required: true, description: "The name of its interface, lower-case."}
+          zone: {type: str, required: true, description: "Its zone in the firewall, upper-case; several segments may share one."}
+          vlan: {type: int, required: true, description: 2 to 4094.}
+          address: {type: str, required: true, description: The router's address in it with the prefix length.}
+          untagged: {type: list, elements: str, description: The ports it is untagged on.}
+          tagged: {type: list, elements: str, description: The ports it is tagged on.}
+          dhcp:
+            description: A DHCP server. Not set, none.
+            type: dict
+            options:
+              pool: {type: str, required: true, description: "C(FIRST-LAST)."}
+              lease_time: {type: str, description: Default C(1h).}
+              dns: {type: list, elements: str, description: Default the DNS servers of the uplink.}
+              leases:
+                description: Addresses by MAC.
+                type: list
+                elements: dict
+                options:
+                  name: {type: str, required: true, description: Of the machine.}
+                  mac: {type: str, required: true, description: Its MAC.}
+                  address: {type: str, required: true, description: "An address of the segment, outside the pool."}
+      routeros_management_sources: {type: list, elements: str, required: true, description: "The networks SSH, WinBox and WebFig are let in from."}
+      routeros_prefix: {type: str, required: true, description: The prefix the router owns.}
+      routeros_forward:
+        description: New connections let through.
+        type: list
+        elements: dict
+        options:
+          from: {type: str, required: true, description: "A zone, or C(UPLINK)."}
+          to: {type: str, required: true, description: "A zone, or C(UPLINK)."}
+      routeros_bgp:
+        description: BGP with neighbours on the uplink. Not set, none.
+        type: dict
+        options:
+          asn: {type: int, required: true, description: The router's AS.}
+          enabled: {type: bool, description: Default C(false).}
+          accept: {type: list, elements: str, required: true, description: "The prefixes taken from peers."}
+          peers:
+            description: The neighbours.
+            type: list
+            elements: dict
+            options:
+              name: {type: str, required: true, description: Of the neighbour.}
+              address: {type: str, required: true, description: Its address.}
+              asn: {type: int, required: true, description: Its AS.}
+      routeros_identity: {type: str, description: The router's name.}
+      routeros_timezone: {type: str, description: "Such as C(Europe/Berlin)."}
+      routeros_ntp_servers: {type: list, elements: str, description: Names or addresses.}
+      routeros_rescue_zone: {type: str, description: The zone with access by MAC address.}
+      routeros_masquerade: {type: bool, description: NAT on the uplink.}
+      routeros_config: {type: str, description: Where the configuration is written.}
+      routeros_backups: {type: str, description: Where backups go.}
+      routeros_apply: {type: bool, description: Replace the router's configuration.}
+      routeros_address: {type: str, description: The router's address now.}
+      routeros_address_after: {type: str, description: Its address once the configuration is applied.}
+      routeros_user: {type: str, description: The user on the router.}
+      routeros_ssh_args: {type: list, elements: str, description: Options of ssh and scp.}

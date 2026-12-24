@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+galaxy_info:
+  role_name: routeros_baseline
+  author: Oleg Zhurko
+  description: The whole configuration of a MikroTik router, RouterOS 7, as code, rendered, checked and applied by a reset.
+  license: MIT
+  min_ansible_version: "2.16"
+dependencies: []

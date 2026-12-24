@@ -1,0 +1,45 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# The configuration of a MikroTik router, whole, from variables; see
+# README.md. routeros_uplink and routeros_segments are required.
+
+routeros_identity: "{{ inventory_hostname }}"
+routeros_timezone: UTC
+routeros_ntp_servers: [0.pool.ntp.org, 1.pool.ntp.org]
+
+# The networks SSH, WinBox and WebFig are let in from.
+# routeros_management_sources: [192.0.2.0/24]
+
+# The zone whose networks may reach the router by MAC address, for rescue,
+# and see it as a neighbour.
+routeros_rescue_zone: MGMT
+
+# The prefix this router owns; its segments are parts of it.
+# routeros_prefix: 198.51.100.0/24
+
+# New connections from zone to zone; everything else is dropped.
+routeros_forward: []
+
+# NAT on the uplink, for a neighbour without a route back.
+routeros_masquerade: false
+
+# routeros_bgp:
+#   asn: 65001
+#   enabled: false
+#   accept: [198.51.100.0/22]     # taken from peers, but for routeros_prefix
+#   peers: [{name: spine-02, address: 192.0.2.6, asn: 65002}]
+
+# --- the deployment --------------------------------------------------------
+
+# Where the configuration is written, to be committed.
+routeros_config: "{{ playbook_dir }}/../routeros/{{ inventory_hostname }}.rsc"
+# Backups hold secrets: never in git.
+routeros_backups: "{{ playbook_dir }}/../.routeros-backups"
+# Replace the router's configuration, after a question.
+routeros_apply: false
+# The router as it is now, and once the configuration is applied.
+routeros_address: "{{ ansible_host }}"
+routeros_address_after: "{{ ansible_host }}"
+routeros_user: admin
+routeros_ssh_args: [-o, BatchMode=yes, -o, ConnectTimeout=10, -o, StrictHostKeyChecking=accept-new]

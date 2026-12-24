@@ -1,0 +1,142 @@
+{%- macro int(s) -%}{%- set o = s.split('.') | map('int') | list -%}{{ ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3] }}{%- endmacro -%}
+{%- macro network(cidr) -%}
+{%-   set p = cidr.split('/') -%}{%- set size = 2 ** (32 - p[1] | int) -%}{%- set n = int(p[0]) | int // size * size -%}
+{{-   n // 16777216 }}.{{ n // 65536 % 256 }}.{{ n // 256 % 256 }}.{{ n % 256 }}/{{ p[1] -}}
+{%- endmacro -%}
+{%- set zones = routeros_segments | map(attribute='zone') | unique | list -%}
+{%- set ports = (routeros_segments | map(attribute='untagged', default=[]) | flatten + routeros_segments | map(attribute='tagged', default=[]) | flatten) | unique | sort -%}
+{%- set bgp = routeros_bgp | default({}, true) -%}
+{%- set bgp_off = 'no' if bgp.enabled | default(false, true) | bool else 'yes' -%}
+# {{ inventory_hostname }}: the whole configuration, RouterOS 7. Rendered by the role
+# ofzhur.ansible.routeros_baseline: change the inventory, not this file.
+# It runs after a reset without defaults, once, within two minutes.
+:delay 10s
+:log info "baseline: started"
+
+# --- ports and segments: the uplink is routed, the rest is one bridge ------
+/interface bridge add name=bridge frame-types=admit-only-vlan-tagged vlan-filtering=no
+{% for p in ports %}
+{%   set pvid = routeros_segments | selectattr('untagged', 'defined') | selectattr('untagged', 'contains', p) | map(attribute='vlan') | list %}
+{%   set tagged = routeros_segments | selectattr('tagged', 'defined') | selectattr('tagged', 'contains', p) | list %}
+/interface bridge port add bridge=bridge interface={{ p }}{{ ' pvid=' ~ pvid[0] if pvid }} frame-types={{
+    'admit-all' if pvid and tagged else 'admit-only-untagged-and-priority-tagged' if pvid else 'admit-only-vlan-tagged' }} ingress-filtering=yes
+{% endfor %}
+{% for s in routeros_segments %}
+/interface bridge vlan add bridge=bridge vlan-ids={{ s.vlan }} tagged={{ (['bridge'] + s.tagged | default([], true)) | join(',') }}{{
+    ' untagged=' ~ s.untagged | join(',') if s.untagged | default([], true) }}
+/interface vlan add interface=bridge name={{ s.name }} vlan-id={{ s.vlan }}
+{% endfor %}
+
+/interface list add name=UPLINK
+{% for z in zones %}
+/interface list add name={{ z }}
+{% endfor %}
+/interface list member add list=UPLINK interface={{ routeros_uplink.interface }}
+{% for s in routeros_segments %}
+/interface list member add list={{ s.zone }} interface={{ s.name }}
+{% endfor %}
+
+# --- addresses and routes --------------------------------------------------
+/ip dhcp-client remove [find]
+/ip address add address={{ routeros_uplink.address }} interface={{ routeros_uplink.interface }}
+{% for s in routeros_segments %}
+/ip address add address={{ s.address }} interface={{ s.name }}
+{% endfor %}
+/ip route add dst-address=0.0.0.0/0 gateway={{ routeros_uplink.gateway }}
+# what is not in use of the router's own prefix ends here, not in a loop
+/ip route add dst-address={{ routeros_prefix }} blackhole comment="own prefix"
+/ip dns set servers={{ routeros_uplink.dns | join(',') }} allow-remote-requests=no
+
+# --- DHCP ------------------------------------------------------------------
+{% for s in routeros_segments if s.dhcp | default(none) %}
+/ip pool add name={{ s.name }} ranges={{ s.dhcp.pool }}
+/ip dhcp-server network add address={{ network(s.address) }} gateway={{ s.address.split('/')[0] }} dns-server={{
+    s.dhcp.dns | default(routeros_uplink.dns, true) | join(',') }}
+/ip dhcp-server add name={{ s.name }} interface={{ s.name }} address-pool={{ s.name }} lease-time={{ s.dhcp.lease_time | default('1h', true) }} disabled=no
+{%   for l in s.dhcp.leases | default([], true) %}
+/ip dhcp-server lease add server={{ s.name }} mac-address={{ l.mac | upper }} address={{ l.address }} comment="{{ l.name }}"
+{%   endfor %}
+{% endfor %}
+
+# --- firewall: interface lists are the zones -------------------------------
+{% for n in routeros_management_sources %}
+/ip firewall address-list add list=MANAGEMENT address={{ n }}
+{% endfor %}
+/ip firewall address-list add list=OWN address={{ routeros_prefix }}
+
+/ip firewall filter
+add chain=input action=accept connection-state=established,related comment="answers"
+add chain=input action=drop connection-state=invalid comment="invalid"
+add chain=input action=drop in-interface-list=UPLINK src-address-list=OWN comment="own addresses from outside"
+add chain=input action=accept protocol=icmp comment="ICMP"
+{% for z in routeros_segments | selectattr('dhcp', 'defined') | selectattr('dhcp') | map(attribute='zone') | unique %}
+add chain=input action=accept protocol=udp dst-port=67 in-interface-list={{ z }} comment="DHCP from {{ z }}"
+{% endfor %}
+add chain=input action=accept protocol=tcp dst-port=22,80,8291 src-address-list=MANAGEMENT comment="SSH, WebFig, WinBox"
+{% if bgp %}
+add chain=input action=accept protocol=tcp dst-port=179 in-interface-list=UPLINK src-address-list=BGP-PEERS disabled={{ bgp_off }} comment="BGP"
+{% endif %}
+add chain=input action=drop comment="everything else"
+
+add chain=forward action=accept connection-state=established,related comment="answers"
+add chain=forward action=drop connection-state=invalid comment="invalid"
+add chain=forward action=drop in-interface-list=UPLINK src-address-list=OWN comment="own addresses from outside"
+{% for f in routeros_forward %}
+add chain=forward action=accept in-interface-list={{ f.from }} out-interface-list={{ f.to }} comment="{{ f.from }} to {{ f.to }}"
+{% endfor %}
+add chain=forward action=drop comment="everything else, segment to segment too"
+{% if routeros_masquerade | bool %}
+
+/ip firewall nat add chain=srcnat action=masquerade src-address-list=OWN out-interface-list=UPLINK comment="NAT on the uplink"
+{% endif %}
+
+# IPv6 is not used: off, and closed if it comes on.
+/ipv6 settings set disable-ipv6=yes
+/ipv6 firewall filter
+add chain=input action=drop comment="no IPv6"
+add chain=forward action=drop comment="no IPv6"
+
+# --- access to the router --------------------------------------------------
+/ip service
+{% for n in ['telnet', 'ftp', 'api', 'api-ssl', 'www-ssl', 'reverse-proxy'] %}
+set [find where name="{{ n }}" and dynamic=no] disabled=yes
+{% endfor %}
+{% for n in ['ssh', 'www', 'winbox'] %}
+set [find where name="{{ n }}" and dynamic=no] disabled=no available-from={{ routeros_management_sources | join(',') }}
+{% endfor %}
+/ip ssh set strong-crypto=yes
+# a restricted device mode may refuse this one; the firewall closes it too
+:do {/tool bandwidth-server set enabled=no} on-error={:log warning "baseline: bandwidth server not set"}
+# by MAC address, from the lab ports alone: the way in when IP is broken
+/tool mac-server set allowed-interface-list={{ routeros_rescue_zone }}
+/tool mac-server mac-winbox set allowed-interface-list={{ routeros_rescue_zone }}
+/tool mac-server ping set enabled=no
+/ip neighbor discovery-settings set discover-interface-list={{ routeros_rescue_zone }}
+
+{% if bgp %}
+# --- BGP{{ ', prepared and off' if bgp_off == 'yes' }} {{ '-' * (67 if bgp_off == 'no' else 49) }}
+/routing filter rule
+add chain=bgp-in rule="if (dst in {{ routeros_prefix }}) { reject }"
+{%   for n in bgp.accept %}
+add chain=bgp-in rule="if (dst in {{ n }}) { accept }"
+{%   endfor %}
+add chain=bgp-in rule="reject"
+add chain=bgp-out rule="if (dst == {{ routeros_prefix }}) { accept }"
+add chain=bgp-out rule="reject"
+/ip firewall address-list add list=BGP-NETWORKS address={{ routeros_prefix }}
+/routing bgp instance add name=lab as={{ bgp.asn }} router-id={{ routeros_uplink.address.split('/')[0] }} disabled={{ bgp_off }}
+{%   for p in bgp.peers | default([], true) %}
+/ip firewall address-list add list=BGP-PEERS address={{ p.address }} comment="{{ p.name }}"
+/routing bgp connection add name={{ p.name }} instance=lab local.role=ebgp remote.address={{ p.address }} remote.as={{ p.asn }} \
+    input.filter=bgp-in output.filter-chain=bgp-out output.network=BGP-NETWORKS disabled={{ bgp_off }}
+{%   endfor %}
+
+{% endif %}
+# --- the system ------------------------------------------------------------
+/system identity set name={{ routeros_identity }}
+/system clock set time-zone-autodetect=no time-zone-name={{ routeros_timezone }}
+/system ntp client set enabled=yes servers={{ routeros_ntp_servers | join(',') }}
+
+# Last: the segments come up. The playbook looks for the line in the log.
+/interface bridge set bridge vlan-filtering=yes
+:log info "baseline: complete"

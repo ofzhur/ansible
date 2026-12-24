@@ -1,0 +1,49 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# The import's dry run checks the syntax alone, so the ports are looked up
+# too: a script that names a missing one ends there, half applied.
+- name: Look at the router
+  ansible.builtin.command:
+    argv: "{{ ['ssh'] + routeros_ssh_args + [routeros_user ~ '@' ~ routeros_address, __routeros_look] }}"
+  vars:
+    __routeros_look: >-
+      :put ("version " . [/system resource get version]);
+      :foreach i in=[/interface ethernet find] do={:put ("port " . [/interface ethernet get $i default-name])};
+      :if ([:len [/file find where name="flash"]] > 0) do={:put "flash"}
+  register: __routeros_look
+  changed_when: false
+
+- name: Refuse a router the configuration does not fit
+  ansible.builtin.assert:
+    that:
+      - __routeros_lines | select('match', '^version 7[.]') | list | length == 1
+      - __routeros_missing == []
+    fail_msg: >-
+      routeros_baseline: {{ inventory_hostname }}: {{ __routeros_lines | select('match', '^version') | join }};
+      ports it does not have: {{ __routeros_missing | join(', ') or 'none' }}
+    quiet: true
+  vars:
+    __routeros_lines: "{{ __routeros_look.stdout_lines | map('trim') | list }}"
+    __routeros_missing: >-
+      {{ ([routeros_uplink.interface] + routeros_segments | map(attribute='untagged', default=[]) | flatten
+          + routeros_segments | map(attribute='tagged', default=[]) | flatten) | unique
+         | difference(__routeros_lines | select('match', '^port ') | map('regex_replace', '^port ', '')) }}
+
+# A router with a directory flash loses the files outside it at a reboot.
+- name: Choose where the file goes
+  ansible.builtin.set_fact:
+    __routeros_file: "{{ 'flash/' if 'flash' in __routeros_look.stdout_lines | map('trim') else '' }}{{ inventory_hostname }}.rsc"
+
+- name: Upload the configuration
+  ansible.builtin.command:
+    argv: "{{ ['scp', '-q'] + routeros_ssh_args + [routeros_config, routeros_user ~ '@' ~ routeros_address ~ ':' ~ __routeros_file] }}"
+  changed_when: true
+
+- name: Have the router check its syntax
+  ansible.builtin.command:
+    argv: "{{ ['ssh'] + routeros_ssh_args + [routeros_user ~ '@' ~ routeros_address,
+              '/import file=' ~ __routeros_file ~ ' verbose=yes dry-run'] }}"
+  register: __routeros_dry_run
+  changed_when: false
+  failed_when: __routeros_dry_run.rc != 0 or 'No syntax errors found' not in __routeros_dry_run.stdout

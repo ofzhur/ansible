@@ -15,6 +15,7 @@ used by every infrastructure that includes it. Servers are installed by
 | `ofzhur.ansible.wireguard`: role, a WireGuard mesh over the private networks ump gives its servers, isolated by group, and tunnels through a peer, a NAT gateway | [roles/wireguard](roles/wireguard/README.md) |
 | `ofzhur.ansible.ump_pxe`: role, ump's PXE server on a host of the fleet, a systemd service per site, HTTP and TFTP open to the site's network alone | [roles/ump_pxe](roles/ump_pxe/README.md) |
 | `ofzhur.ansible.hypervisor`: role, a KVM host whose virtual machines behave like bare metal, each with a BMC of its own (Redfish, IPMI) | [roles/hypervisor](roles/hypervisor/README.md) |
+| `ofzhur.ansible.routeros_baseline`: role, the whole configuration of a MikroTik router as code, rendered, checked on it and applied by a reset | [roles/routeros_baseline](roles/routeros_baseline/README.md) |
 | `ofzhur.ansible.base`: playbook, the base of every server ump installs (the group `common`; the role `users`) | [playbooks/base.yml](playbooks/base.yml) |
 
 Requires ansible-core 2.16 or later. Plugins use Python's standard library

@@ -1,0 +1,99 @@
+# Copyright (c) 2026 Oleg Zhurko <oleg@zhurko.de>
+# MIT License (see LICENSE)
+
+# Without a terminal the answer is empty: nothing is applied.
+- name: Ask
+  ansible.builtin.pause:
+    prompt: >-
+      {{ inventory_hostname }} ({{ routeros_address }}) loses its configuration, is reset and comes back at
+      {{ routeros_address_after }} with {{ routeros_config | basename }}. Type its name to go on
+  register: __routeros_answer
+
+- name: Stop without the router's name
+  ansible.builtin.assert:
+    that: __routeros_answer.user_input | default('') | trim == inventory_hostname
+    fail_msg: "routeros_baseline: {{ inventory_hostname }}: not confirmed, nothing is applied"
+    quiet: true
+
+# --- the way back ----------------------------------------------------------
+
+- name: Name the backup
+  ansible.builtin.set_fact:
+    __routeros_backup: "{{ routeros_backups }}/{{ inventory_hostname }}-{{ now(fmt='%Y%m%d-%H%M%S') }}"
+
+- name: Create the directory of the backups
+  ansible.builtin.file:
+    path: "{{ routeros_backups }}"
+    state: directory
+    mode: "0700"
+
+- name: Save a backup and export the configuration
+  ansible.builtin.command:
+    argv: "{{ ['ssh'] + routeros_ssh_args + [routeros_user ~ '@' ~ routeros_address, item] }}"
+  loop:
+    - /system backup save name=before-baseline dont-encrypt=yes
+    - /export
+  register: __routeros_saved
+  changed_when: true
+
+- name: Download the backup
+  ansible.builtin.command:
+    argv: "{{ ['scp', '-q'] + routeros_ssh_args + [routeros_user ~ '@' ~ routeros_address ~ ':before-baseline.backup',
+              __routeros_backup ~ '.backup'] }}"
+    creates: "{{ __routeros_backup }}.backup"
+
+- name: Keep the export
+  ansible.builtin.copy:
+    content: "{{ __routeros_saved.results[1].stdout }}\n"
+    dest: "{{ __routeros_backup }}.export.rsc"
+    mode: "0600"
+
+- name: Look at the backup
+  ansible.builtin.stat:
+    path: "{{ __routeros_backup }}.backup"
+  register: __routeros_backup_file
+
+- name: Keep it from other users, and off the router
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [chmod, "0600", "{{ __routeros_backup }}.backup"]
+    - "{{ ['ssh'] + routeros_ssh_args + [routeros_user ~ '@' ~ routeros_address, '/file remove before-baseline.backup'] }}"
+  changed_when: true
+
+- name: Refuse to go on without a backup
+  ansible.builtin.assert:
+    that: __routeros_backup_file.stat.exists and __routeros_backup_file.stat.size > 0
+      and __routeros_saved.results[1].stdout | length > 0
+    fail_msg: "routeros_baseline: {{ inventory_hostname }}: no backup, nothing is applied"
+    quiet: true
+
+# --- the reset -------------------------------------------------------------
+
+- name: Reset the router into the configuration
+  ansible.builtin.command:
+    argv: "{{ ['ssh'] + routeros_ssh_args + [routeros_user ~ '@' ~ routeros_address,
+              '/system reset-configuration no-defaults=yes keep-users=yes skip-backup=yes run-after-reset=' ~ __routeros_file] }}"
+  register: __routeros_reset
+  changed_when: true
+  failed_when: __routeros_reset.rc not in [0, 255]
+
+# Users and their keys stay, but the reset makes the router a new host key.
+- name: Forget the host key
+  ansible.builtin.known_hosts:
+    name: "{{ routeros_address_after }}"
+    state: absent
+
+- name: Wait for the end of the configuration
+  ansible.builtin.command:
+    argv: "{{ ['ssh'] + routeros_ssh_args + [routeros_user ~ '@' ~ routeros_address_after,
+              ':put [:len [/log find where message=\"baseline: complete\"]]; :put [/ip ssh get host-key-fingerprint]'] }}"
+  register: __routeros_done
+  changed_when: false
+  until: __routeros_done.rc == 0 and __routeros_done.stdout_lines | first | default('0') | trim | int > 0
+  retries: 24
+  delay: 10
+
+- name: The router
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: applied; new host key {{ __routeros_done.stdout_lines[1] | trim }}; the state before: {{ __routeros_backup }}.*"
