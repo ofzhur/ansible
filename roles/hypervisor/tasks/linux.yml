@@ -164,8 +164,9 @@
          + ([] if __hypervisor_no_bridge == [] else ['no bridge ' ~ __hypervisor_no_bridge | join(', ')])
          + ([] if __hypervisor_foreign == []
             else ['machines in libvirt the role did not define: ' ~ __hypervisor_foreign | join(', ')])
-         + ([] if __hypervisor_memory | int <= __hypervisor_host.memory
-            else ['the machines have ' ~ __hypervisor_memory ~ ' MiB, the host ' ~ __hypervisor_host.memory])
+         + ([] if __hypervisor_memory | int + hypervisor_memory_reserve <= __hypervisor_host.memory
+            else ['the machines have ' ~ __hypervisor_memory ~ ' MiB, the host ' ~ __hypervisor_host.memory
+                  ~ ', of which it keeps ' ~ hypervisor_memory_reserve])
          + __hypervisor_host.errors }}
 
 # --- the host --------------------------------------------------------------

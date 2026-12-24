@@ -74,7 +74,8 @@ bridges are the host's: the role makes none, since one on the host's only
 card moves its address, and a mistake there ends the connection.
 
 The run fails before any change when there is no `/dev/kvm`, a bridge is
-missing, the machines have more memory than the host, a BMC's address is
+missing, the machines leave the host less memory than
+`hypervisor_memory_reserve`, a BMC's address is
 in no network of the host or the host's own, or libvirt has a machine of
 that name the role did not define.
 
@@ -150,6 +151,7 @@ is for network boot alone.
 | Variable | Default | |
 |---|---|---|
 | `hypervisor_storage` | `/var/lib/libvirt/images` | The directory of the disks, and of the pool `default` where there is none. |
+| `hypervisor_memory_reserve` | `2048` | MiB the host keeps for itself: its system, QEMU, the BMCs. |
 | `hypervisor_emulation` | `false` | Without KVM, in software, on any architecture: for tests. |
 
 A second run changes nothing. Tested on Ubuntu 24.04, 26.04 and Debian 13

@@ -19,6 +19,10 @@ hypervisor_machines: []
 # default).
 hypervisor_storage: /var/lib/libvirt/images
 
+# The memory in MiB the host keeps for itself: the machines of a host get
+# the rest at most.
+hypervisor_memory_reserve: 2048
+
 # Without KVM, in software: for tests, slow.
 hypervisor_emulation: false
 

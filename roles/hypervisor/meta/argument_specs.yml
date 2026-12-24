@@ -26,7 +26,7 @@ argument_specs:
             description: Its cores; required unless absent.
             type: int
           memory:
-            description: Its memory in MiB; required unless absent. The machines of a host never get more than it has.
+            description: Its memory in MiB; required unless absent. The machines of a host never get more than it has, less C(hypervisor_memory_reserve).
             type: int
           disks:
             description: Its disks, the first to boot from; required unless absent.
@@ -83,6 +83,10 @@ argument_specs:
         description: The directory of the disks, and the target of the libvirt pool C(default) where there is none, which takes the images the BMCs insert.
         type: path
         default: /var/lib/libvirt/images
+      hypervisor_memory_reserve:
+        description: The memory in MiB the host keeps for itself, for its system, QEMU and the BMCs; the run is refused when the machines leave less.
+        type: int
+        default: 2048
       hypervisor_emulation:
         description: Run the machines without KVM, in software; for tests.
         type: bool

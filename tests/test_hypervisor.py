@@ -328,6 +328,7 @@ hypervisor_emulation: true
         self.out(NETWORK)
         for settings, message in (
                 (SETTINGS.replace('1024', '10000000'), 'the machines have 10000000 MiB, the host'),
+                (SETTINGS + 'hypervisor_memory_reserve: 10000000\n', 'of which it keeps 10000000'),
                 (SETTINGS.replace('192.0.2.31', '192.0.2.5'), 'the address 192.0.2.5 of a BMC is one of the host itself'),
                 (SETTINGS.replace('192.0.2.31', '198.51.100.31'), 'the address 198.51.100.31 of a BMC is in no network of the host')):
             self.settings(settings)
