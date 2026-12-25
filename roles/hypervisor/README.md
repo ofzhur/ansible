@@ -69,11 +69,14 @@ the URL of its BMC.
 
 ## The host
 
-Ubuntu or Debian on x86_64, with virtualization on in its firmware. The
-bridges are the host's: the role makes none, since one on the host's only
-card moves its address, and a mistake there ends the connection.
+Ubuntu or Debian on x86_64, with virtualization on in its firmware and
+nested virtualization on in KVM, as it is by default: the machines run
+machines of their own. The bridges are the host's: the role makes none,
+since one on the host's only card moves its address, and a mistake there
+ends the connection.
 
-The run fails before any change when there is no `/dev/kvm`, a bridge is
+The run fails before any change when there is no `/dev/kvm`, nested
+virtualization is off (`nested=1` of `kvm_intel` or `kvm_amd`), a bridge is
 missing, the machines leave the host less memory than
 `hypervisor_memory_reserve`, a BMC's address is
 in no network of the host or the host's own, or libvirt has a machine of
@@ -155,7 +158,7 @@ is for network boot alone.
 | `hypervisor_emulation` | `false` | Without KVM, in software, on any architecture: for tests. |
 
 A second run changes nothing. Tested on Ubuntu 24.04, 26.04 and Debian 13
-in containers, without KVM: machines booted from virtual media through
-[sushy](https://docs.openstack.org/sushy/latest/), Ironic's Redfish
+in containers, with KVM and in software: machines booted from virtual
+media through [sushy](https://docs.openstack.org/sushy/latest/), Ironic's Redfish
 library, from the network and from their disks. On a host of another system (FreeBSD) the role
 changes nothing and says so in one line. Modules: `ansible.builtin` only.

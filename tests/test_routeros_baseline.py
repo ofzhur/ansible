@@ -5,10 +5,10 @@
 
 The checks run the ansible CLI found on PATH only. The scenario also runs
 Docker and the internet (apt, MikroTik's download server): RouterOS itself,
-its Cloud Hosted Router in QEMU, in software, in a container with a home
-network and its router (network namespaces), a PC at home, from which the
-playbook runs, and clients at two of the lab's ports. Without Docker it is
-skipped.
+its Cloud Hosted Router in QEMU, with KVM where there is one, in a
+container with a home network and its router (network namespaces), a PC at
+home, from which the playbook runs, and clients at two of the lab's ports.
+Without Docker it is skipped.
 
     python3 tests/test_routeros_baseline.py
 """
@@ -160,7 +160,7 @@ mkdir -p /www /root/.ssh; echo hello > /www/x
 cd /www; for n in gateway home; do ip netns exec $n python3 -m http.server 8000 >/dev/null 2>&1 & done
 ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519
 N=; for i in 1 2 3 4 5; do N="$N -netdev tap,id=n$i,ifname=tap$i,script=no,downscript=no -device virtio-net-pci,netdev=n$i,mac=52:54:00:00:00:0$i"; done
-qemu-system-x86_64 -m 512 -cpu max -accel tcg -display none -serial none -drive file=/chr.qcow2,if=virtio -daemonize $N
+qemu-system-x86_64 -m 512 -cpu max -accel kvm -accel tcg -display none -serial none -drive file=/chr.qcow2,if=virtio -daemonize $N
 """
 
 # The playbook at a terminal, ANSWER typed at its question.

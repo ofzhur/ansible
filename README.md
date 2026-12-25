@@ -397,6 +397,8 @@ python3 tests/test_firewall.py
 python3 tests/test_wireguard.py
 python3 tests/test_mesh.py
 UMP_SRC=../ump python3 tests/test_ump_pxe.py
+python3 tests/test_hypervisor.py
+python3 tests/test_routeros_baseline.py
 ```
 
 They run the `ansible` commands on `PATH` against a repository laid out
@@ -410,3 +412,15 @@ tunnel too, its gateway and an internet), `test_mesh.py` both on six
 servers, isolated by group, `test_ump_pxe.py` its role with the firewall,
 the packages built from ump's sources (`UMP_SRC`) and served by a
 container; without Docker, those parts are skipped.
+
+`test_hypervisor.py` and `test_routeros_baseline.py` start virtual
+machines, with KVM where `/dev/kvm` can be used and in software
+elsewhere. A virtual machine with nested virtualization will do. On a
+Linux machine, `test_wireguard.py` needs the module `br_netfilter`,
+whose filter must be off on the machine itself: Docker's own rules would
+drop what `test_ump_pxe.py` sends within a bridge.
+
+```sh
+modprobe br_netfilter
+sysctl net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
+```

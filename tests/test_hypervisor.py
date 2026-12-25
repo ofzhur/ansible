@@ -7,11 +7,12 @@ The checks run the ansible CLI found on PATH only. The scenarios also run
 Docker and the internet (apt, PyPI): a hypervisor (Ubuntu 24.04 and 26.04,
 Debian 13) with systemd, reached over SSH as the user ump the way ump
 leaves a server, a bridge br0 in it with a DHCP and TFTP server, and the
-role's machines, run in software (hypervisor_emulation). Their BMCs are
-used from a neighbour, a network namespace on that bridge: a machine boots
-from virtual media through sushy, Ironic's Redfish library, then from the
-network into iPXE, which exits, and from its disk, as ump has its machines
-boot. Without Docker they are skipped.
+role's machines, with KVM where there is one on x86_64, else in software
+(hypervisor_emulation). Their BMCs are used from a neighbour, a network
+namespace on that bridge: a machine boots from virtual media through
+sushy, Ironic's Redfish library, then from the network into iPXE, which
+exits, and from its disk, as ump has its machines boot. Without Docker
+they are skipped.
 
     python3 tests/test_hypervisor.py
 """
@@ -278,10 +279,14 @@ class Scenario:
             time.sleep(1)
         else:
             raise AssertionError(f'the hypervisor is not reachable over SSH:\n{r.stdout}{r.stderr}')
+        # /dev/kvm has the number of the group kvm outside, not the container's,
+        # whose systemd sets its mode at the start
+        cls.kvm = docker('exec', cls.name, 'sh', '-c', 'test "$(uname -m)" = x86_64 && ! grep -qx "[N0]" /sys/module/kvm_*/parameters/nested'
+                         ' && chmod 666 /dev/kvm', check=False).returncode == 0
 
     def settings(self, settings=SETTINGS):
-        self.infra.write('inventory/group_vars/hypervisors/hypervisor.yml', settings + """\
-hypervisor_emulation: true
+        self.infra.write('inventory/group_vars/hypervisors/hypervisor.yml', settings + f"""\
+hypervisor_emulation: {json.dumps(not self.kvm)}
 """)
 
     def play(self, *args, fails=False):
@@ -335,6 +340,19 @@ hypervisor_emulation: true
             out, changed = self.play(fails=True)
             self.assertIn(message, ' '.join(out.split()))
             self.assertEqual(changed, 0)
+
+    def test_0_nested(self):
+        if not self.kvm:
+            self.skipTest('no KVM')
+        self.settings()
+        off = 'for f in /sys/module/kvm_*/parameters/nested; do'
+        self.out(f'echo N > /tmp/off; {off} mount --bind /tmp/off $f; done')
+        try:
+            out, changed = self.play(fails=True)
+        finally:
+            self.out(f'{off} umount $f; done')
+        self.assertIn('turn on nested virtualization', ' '.join(out.split()))
+        self.assertEqual(changed, 0)
 
     def test_1_check(self):
         self.settings()

@@ -88,6 +88,7 @@
     echo "arch $(uname -m)"
     command -v apt-get >/dev/null && echo apt
     test -c /dev/kvm && echo kvm
+    cat /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested 2>/dev/null | sed 's/^/nested /'
     awk '/^MemTotal:/ {print "memory", int($2 / 1024)}' /proc/meminfo
     for b in /sys/class/net/*/bridge; do test -d "$b" && basename "$(dirname "$b")" | sed 's/^/bridge /'; done
     ip -o -4 address show scope global 2>/dev/null | awk '$2 != "{{ __hypervisor_bmc_interface }}" {print "address", $4}'
@@ -137,6 +138,7 @@
       {%-   set ns.machines = ns.machines | combine({f[1]: {'checksum': f[2], 'autostart': f[3] == 'enable'}}) -%}
       {%- endfor -%}
       {{ {'arch': (lines | select('match', '^arch ') | first)[5:], 'apt': 'apt' in lines, 'kvm': 'kvm' in lines,
+          'nested': lines | select('match', '^nested [N0]$') | list == [],
           'memory': (lines | select('match', '^memory ') | first)[7:] | int,
           'bridges': lines | select('match', '^bridge ') | map('regex_replace', '^bridge ', '') | list,
           'networks': ns.networks | unique | list, 'errors': ns.errors,
@@ -161,6 +163,8 @@
             else ['the machines are x86_64, the host is ' ~ __hypervisor_host.arch])
          + ([] if hypervisor_emulation or __hypervisor_host.kvm
             else ['no /dev/kvm: turn on virtualization (VT-x, AMD-V) in its firmware'])
+         + ([] if hypervisor_emulation or __hypervisor_host.nested
+            else ['its machines could not run machines: turn on nested virtualization (the option nested=1 of kvm_intel or kvm_amd)'])
          + ([] if __hypervisor_no_bridge == [] else ['no bridge ' ~ __hypervisor_no_bridge | join(', ')])
          + ([] if __hypervisor_foreign == []
             else ['machines in libvirt the role did not define: ' ~ __hypervisor_foreign | join(', ')])
