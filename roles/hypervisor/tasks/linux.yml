@@ -87,6 +87,7 @@
   ansible.builtin.shell: |
     echo "arch $(uname -m)"
     command -v apt-get >/dev/null && echo apt
+    ls /var/lib/apt/lists/*_Packages* >/dev/null 2>&1 && echo lists
     test -c /dev/kvm && echo kvm
     cat /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested 2>/dev/null | sed 's/^/nested /'
     awk '/^MemTotal:/ {print "memory", int($2 / 1024)}' /proc/meminfo
@@ -137,7 +138,7 @@
       {%-   set f = l.split(' ') -%}
       {%-   set ns.machines = ns.machines | combine({f[1]: {'checksum': f[2], 'autostart': f[3] == 'enable'}}) -%}
       {%- endfor -%}
-      {{ {'arch': (lines | select('match', '^arch ') | first)[5:], 'apt': 'apt' in lines, 'kvm': 'kvm' in lines,
+      {{ {'arch': (lines | select('match', '^arch ') | first)[5:], 'apt': 'apt' in lines, 'lists': 'lists' in lines, 'kvm': 'kvm' in lines,
           'nested': lines | select('match', '^nested [N0]$') | list == [],
           'memory': (lines | select('match', '^memory ') | first)[7:] | int,
           'bridges': lines | select('match', '^bridge ') | map('regex_replace', '^bridge ', '') | list,
@@ -179,12 +180,14 @@
   ansible.builtin.set_fact:
     __hypervisor_bmcs: "{{ __hypervisor_read.present | selectattr('bmc') | list }}"
 
+# With fresh lists: a system ump has just installed has none, and without
+# them check mode, which gets none, knows no package.
 - name: Install QEMU and libvirt
   ansible.builtin.apt:
     name: "{{ __hypervisor_packages + (__hypervisor_bmc_packages if __hypervisor_bmcs else []) }}"
     install_recommends: false
     update_cache: true
-    cache_valid_time: 86400
+  when: not ansible_check_mode or __hypervisor_host.lists
 
 - name: Start libvirt
   ansible.builtin.systemd_service:

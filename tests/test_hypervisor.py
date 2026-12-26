@@ -156,6 +156,7 @@ RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
       systemd systemd-sysv openssh-server python3 python3-apt sudo iproute2 curl dnsmasq-base ipxe efi-shell-x64 dosfstools mtools \\
       xorriso ipmitool python3-venv \\
+ && rm -rf /var/lib/apt/lists/* \\
  && python3 -m venv /opt/ironic && /opt/ironic/bin/pip install -q sushy \\
  && useradd -m -s /bin/bash ump \\
  && echo 'ump ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-ump-ump && chmod 440 /etc/sudoers.d/90-ump-ump
